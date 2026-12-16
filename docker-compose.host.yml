@@ -1,0 +1,7 @@
+# Linux only: lets the agent see and run commands on the host machine itself
+# (targets with `type: local, host: true`). Added automatically by ./deploy.sh on Linux.
+services:
+  ops-agent:
+    pid: host            # see host processes; nsenter into PID 1
+    privileged: true     # needed for nsenter. Every change still needs your "yes" in chat.
+    network_mode: host   # health checks can reach localhost services

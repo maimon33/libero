@@ -1,0 +1,45 @@
+# ops-agent config for running INSIDE a Kubernetes cluster (./deploy.sh k8s).
+# Same options as config.yaml; only targets and checks differ.
+
+chat: telegram
+
+models:
+  - name: claude-sonnet-5-5
+    daily_tokens: 1500000
+  - name: claude-haiku-5-5
+
+limits:
+  daily_tokens: 2000000
+  user_daily_requests: 200
+  max_steps: 15
+
+allowed_users: ["123456789"]
+admins: []
+alert_chat: "123456789"
+
+notes: |
+  Production cluster. Apps live in namespaces "web" and "workers".
+
+targets:
+  - name: cluster
+    type: k8s                    # uses the pod's ServiceAccount (see k8s/ops-agent.yaml)
+  # Other machines can be managed from here too:
+  # - name: db-vm
+  #   type: ssm
+  #   instance_id: i-0123456789abcdef0
+  #   region: eu-west-1
+
+check_every: 60
+fail_after: 2
+
+checks:
+  - name: unhealthy pods
+    command: "! kubectl get pods -A --no-headers | grep -vE 'Running|Completed'"
+  - name: nodes not ready
+    command: "! kubectl get nodes --no-headers | grep -v ' Ready'"
+  - name: deployments missing replicas
+    command: "! kubectl get deploy -A --no-headers | awk '{split($3,r,\"/\"); if (r[1]!=r[2]) print}' | grep ."
+  - name: api server
+    command: "kubectl get --raw /readyz"
+  # - name: website
+  #   http: https://example.com/health

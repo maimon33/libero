@@ -32,3 +32,8 @@ yarn-error.log*
 dist/
 build/
 *.log
+
+# ops-agent runtime data and secrets
+state/
+keys/
+*.zip

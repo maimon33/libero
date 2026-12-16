@@ -1,0 +1,76 @@
+# ops-agent config. Changes made from chat (/models, /limits, /config set) are saved
+# in state/overrides.yaml and applied on top of this file.
+
+chat: telegram                 # telegram | slack
+
+# ---- Models: priority order. The first one that is enabled, under its own daily
+# budget, and responding is used. If it's overloaded or rate-limited, the next is tried.
+models:
+  - name: claude-sonnet-5-5
+    daily_tokens: 1500000      # optional per-model budget
+  - name: claude-haiku-5-5     # fallback
+  # - name: claude-opus-5-5
+  #   enabled: false
+
+limits:
+  daily_tokens: 2000000        # all models together; resets at midnight
+  user_daily_requests: 200     # per chat user
+  max_steps: 15                # commands per request
+  max_output_tokens: 2048
+  command_timeout: 60          # seconds
+  approval_timeout: 300        # seconds to answer yes/no
+
+# ---- People
+# Telegram: numeric user ids. Slack: member ids (U...).
+# Don't know yours? Start the agent and message it: it replies with your id.
+allowed_users: ["123456789"]
+admins: []                     # can change models/limits/config. Empty = all allowed users
+alert_chat: "123456789"        # Telegram chat id, or Slack channel id (C...) / DM id (D...)
+
+notes: |
+  This server runs my web app with nginx and a systemd service called "myapp".
+
+# ---- Targets: where commands run. The first one is the default.
+targets:
+  - name: this-server
+    type: local
+    host: true                 # Linux + docker-compose.host.yml: run on the host itself.
+                               # On Mac set false (commands run inside the container).
+
+  # - name: web2
+  #   type: ssh
+  #   host: ubuntu@10.0.0.12
+  #   key: /app/keys/id_ed25519      # put the key in ./keys
+  #   notes: second web node
+
+  # - name: billing-prod
+  #   type: ssm                      # AWS Systems Manager, needs the 'full' image
+  #   instance_id: i-0123456789abcdef0
+  #   region: eu-west-1
+  #   platform: linux                # or windows (PowerShell)
+
+  # - name: prod-cluster
+  #   type: k8s                      # needs the 'k8s' or 'full' image
+  #   kubeconfig: /app/keys/kubeconfig
+
+# ---- Health checks. Alert after `fail_after` failures in a row.
+check_every: 60
+fail_after: 2
+
+checks:
+  - name: disk
+    disk: /
+    max_percent: 90
+  - name: memory
+    memory: 90
+  - name: load
+    load: 4.0
+  - name: website
+    http: https://example.com/health
+  - name: nginx
+    service: nginx
+  - name: app errors              # any command; healthy when it exits 0
+    command: "! journalctl -u myapp --since '-2min' | grep -q ERROR"
+  # - name: web2 disk
+  #   target: web2
+  #   disk: /

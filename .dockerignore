@@ -1,0 +1,7 @@
+.env
+state
+keys
+.git
+*.zip
+__pycache__
+k8s

@@ -1,0 +1,118 @@
+# ops-agent running inside the cluster. Applied by ./deploy.sh k8s
+# (which fills in IMAGE_PLACEHOLDER / NAMESPACE_PLACEHOLDER and creates the Secret + ConfigMap).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ops-agent
+  namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ops-agent
+rules:
+  # --- Read: workloads, logs, events, metrics. Secrets are deliberately not readable.
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, endpoints, nodes, namespaces, events, configmaps,
+                persistentvolumes, persistentvolumeclaims, resourcequotas, limitranges,
+                serviceaccounts, replicationcontrollers]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]          # kubectl top (needs metrics-server)
+    resources: [pods, nodes]
+    verbs: [get, list]
+  - nonResourceURLs: [/readyz, /livez, /healthz, /version]
+    verbs: [get]
+  # --- Act: every one of these still needs a "yes" in chat before it runs.
+  - apiGroups: [""]
+    resources: [pods/exec]               # kubectl exec
+    verbs: [create, get]
+  - apiGroups: [""]
+    resources: [pods]                    # delete a stuck pod
+    verbs: [delete]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]   # rollout restart
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale, statefulsets/scale]   # kubectl scale
+    verbs: [get, patch, update]
+  - apiGroups: [batch]
+    resources: [jobs]                    # kubectl create job --from=cronjob/...
+    verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ops-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ops-agent
+subjects:
+  - kind: ServiceAccount
+    name: ops-agent
+    namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-agent
+  namespace: NAMESPACE_PLACEHOLDER
+  labels: { app: ops-agent }
+spec:
+  replicas: 1                 # one bot connection per token
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: ops-agent }
+  template:
+    metadata:
+      labels: { app: ops-agent }
+    spec:
+      serviceAccountName: ops-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: agent
+          image: IMAGE_PLACEHOLDER
+          env:
+            - { name: HOME, value: /app/state }
+          envFrom:
+            - secretRef: { name: ops-agent-env }
+          volumeMounts:
+            - { name: config, mountPath: /app/config.yaml, subPath: config.yaml, readOnly: true }
+            - { name: state, mountPath: /app/state }
+            - { name: tmp, mountPath: /tmp }
+          resources:
+            requests: { cpu: 20m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: config
+          configMap: { name: ops-agent-config }
+        - name: state                  # usage + chat changes; reset when the pod is replaced
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

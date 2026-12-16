@@ -1,0 +1,20 @@
+# Works on Linux and Mac. Use ./deploy.sh up rather than calling this directly.
+services:
+  ops-agent:
+    build:
+      context: .
+      target: ${TARGET:-core}          # core | k8s | full
+    image: ${IMAGE:-ops-agent:latest}
+    container_name: ops-agent
+    restart: unless-stopped
+    user: "0"                          # root inside the container: reads mounted keys, runs nsenter
+    env_file: .env
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./state:/app/state             # usage counters + changes made from chat
+      - ./keys:/app/keys:ro            # SSH keys, kubeconfig (optional)
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

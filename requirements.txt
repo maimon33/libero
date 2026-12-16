@@ -1,0 +1,4 @@
+anthropic>=0.40
+requests
+pyyaml
+slack_bolt
