@@ -27,6 +27,10 @@ p { margin: 0 0 8px; } .dim { color: var(--dim); } .small { font-size: 13px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
 .card > :last-child { margin-bottom: 0; } .card > h3:first-child, .card > .fields:first-child { margin-top: 0; }
 #addopen { font-size: 20px; line-height: 1; width: 38px; height: 38px; padding: 0; } #addbox { margin-bottom: 12px; }
+dialog { width: min(460px, calc(100vw - 32px)); padding: 20px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-top: 5px solid var(--bad); border-radius: 12px; }
+dialog::backdrop { background: rgb(0 0 0 / .5); } dialog h2 { margin: 0 0 8px; } dialog ul { margin: 0 0 14px; padding-left: 20px; } dialog li { margin-bottom: 4px; } dialog .row { justify-content: flex-end; margin-top: 18px; }
+button.destroy { background: var(--bad); border-color: var(--bad); color: var(--card); } button:disabled { opacity: .45; cursor: not-allowed; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 20px; } .facts > div { min-width: 0; overflow-wrap: anywhere; }
 .head { margin: 32px 0 12px; } .head h2 { margin: 0 auto 0 0; }
 .need { border-left: 4px solid var(--bad); border-radius: 4px 12px 12px 4px; } .need.ask { border-left-color: var(--warn); }
 .detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
@@ -97,6 +101,7 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <div id="events" class="card list"></div>
   </section>
 </main>
+<dialog id="danger" aria-labelledby="danger-title"></dialog>
 <script nonce="__NONCE__">
 const $ = (id) => document.getElementById(id);
 // Agent data only ever goes in as text, never as HTML.
@@ -118,8 +123,8 @@ const TARGETS = {
   k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
 };
 const JOBS = { none: "No job yet", system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher" };
-const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "Waiting for approval", credit: "AI credit used up" };
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "revoked", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up" };
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -150,6 +155,23 @@ function ago(ms) {
   if (s < 86400) return Math.floor(s / 3600) + "h ago";
   return Math.floor(s / 86400) + "d ago";
 }
+/** 400000 seconds: "4 days 15 h" */
+function span(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
+  return d ? plural(d, "day") + (h && d < 30 ? ` ${h} h` : "") : h ? `${h} h ${m} min` : plural(m, "minute");
+}
+const size = (b) => { if (b == null) return "–"; const g = b / 2 ** 30; return g >= 1024 ? (g / 1024).toFixed(1) + " TB" : g.toFixed(g < 10 ? 1 : 0) + " GB"; };
+const date = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+/** Asks before something that can't be undone. With `word`, it has to be typed first. */
+function danger({ title, points, word, action, run }) {
+  const d = $("danger"), h = el("h2", title), list = el("ul"); h.id = "danger-title";
+  list.append(...points.map((p) => el("li", p)));
+  const go = button(action, () => { d.close(); run(); }, "destroy"), typed = input("");
+  if (word) { go.disabled = true; typed.autocomplete = "off"; typed.spellcheck = false; typed.oninput = () => { go.disabled = typed.value.trim() !== word; }; }
+  const cancel = button("Cancel", () => d.close());
+  d.replaceChildren(h, el("p", "This can't be undone.", "offline"), list, ...(word ? [field(`Type ${word} to confirm`, typed)] : []), box("row", cancel, go));
+  d.showModal(); (word ? typed : cancel).focus();
+}
 function fail(text, from = "") { $("error").textContent = text; $("error").dataset.from = from; if (text && !from) $("error").scrollIntoView({ block: "center" }); }
 
 async function call(path, body) {
@@ -164,9 +186,14 @@ async function act(path, body) {
   try { out = await call(path, body); fail(""); } catch (e) { fail(e.message); }
   await refresh(); return out;
 }
+let asked = 0, shown = 0;
 async function refresh() {
-  try { last = await call("/api/state"); if ($("error").dataset.from === "refresh") fail(""); }
-  catch { fail("Can't reach the hub. If this stays, reload the page to sign in again.", "refresh"); return; }
+  const turn = ++asked;
+  try {
+    const s = await call("/api/state");
+    if (turn < shown) return; // a slow answer must not bring back what was already dealt with
+    shown = turn; last = s; if ($("error").dataset.from === "refresh") fail("");
+  } catch { fail("Can't reach the hub. If this stays, reload the page to sign in again.", "refresh"); return; }
   $("who").textContent = last.admin;
   await draw();
 }
@@ -206,18 +233,21 @@ function issueCard(x, showAgent) {
 async function approvalCard(a) {
   const print = await fingerprint(a);
   return box("card need ask", el("p", `${a.name} enrolled ${ago(last.now - a.created_at)}. Is this the fingerprint shown on that machine?`), el("p", print, "fp"),
-    box("row", button("It matches, approve", () => act(`/api/agents/${a.id}/approve`, { fingerprint: print }), "primary"), button("Reject", () => act(`/api/agents/${a.id}/revoke`, {}), "danger")));
+    box("row", button("It matches, approve", () => act(`/api/agents/${a.id}/approve`, { fingerprint: print }), "primary"), button("Reject", () => danger({ title: `Reject ${a.name}?`, action: "Reject", run: () => act(`/api/agents/${a.id}/revoke`, {}),
+      points: ["It never gets access to the hub.", "To add that machine later, you need a new code."] }), "danger")));
 }
 
 async function drawHome() {
   const s = last, pending = s.agents.filter((a) => a.state === "pending"), active = s.agents.filter((a) => a.state !== "pending");
   const silent = active.filter((a) => a.state !== "online" && a.last_seen), idle = active.filter((a) => a.state === "online" && a.assignment.job === "none");
+  const approvals = await Promise.all(pending.map(approvalCard));
+  if (s !== last) return; // something newer was drawn meanwhile
   const needs = pending.length + s.issues.length + silent.length;
   const sum = (f) => active.reduce((n, a) => n + f(a), 0);
   $("headline").textContent = !s.agents.length ? "Let's add your first agent." : needs ? `${plural(needs, "thing needs", "things need")} your attention.` : "Everything looks fine.";
   $("summary").textContent = !s.agents.length ? "An agent watches one server or cluster and reports here. It changes nothing." :
     [`${active.filter((a) => a.state === "online").length} of ${plural(active.length, "agent")} online`, sum((a) => a.today.calls) ? `${usd(sum((a) => a.today.spent))} and ${sum((a) => a.today.input + a.today.output).toLocaleString()} tokens today` : "", idle.length ? `${idle.map((a) => a.name).join(", ")} ${idle.length === 1 ? "has" : "have"} no job yet` : ""].filter(Boolean).join(" · ");
-  $("needs").replaceChildren(...await Promise.all(pending.map(approvalCard)),
+  $("needs").replaceChildren(...approvals,
     ...silent.map((a) => box("card need", box("row", box("grow", link("#/agent/" + a.id, a.name), document.createTextNode(" stopped reporting")), el("span", "last heard " + ago(s.now - a.last_seen), "dim small")))),
     ...s.issues.map((x) => issueCard(x, true)));
   $("needs").style.marginTop = needs ? "20px" : 0;
@@ -229,7 +259,7 @@ async function drawHome() {
     const card = link("#/agent/" + a.id); card.className = "card";
     const name = el("strong", a.name, "grow");
     card.append(box("row", name, stateOf(a)),
-      el("p", refused(a) ? "Job refused by this machine" : JOBS[plan.job], refused(a) ? "late small" : "dim small"),
+      el("p", refused(a) ? "Job refused by this machine" : JOBS[plan.job] + (a.state === "online" && st.uptime_s != null ? `, up ${span(st.uptime_s)}` : ""), refused(a) ? "late small" : "dim small"),
       meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total),
       box("row dim small", el("span", n ? plural(n, "open issue") : "No open issues", "grow" + (n ? " offline" : "")), el("span", plan.model ? `${usd(a.today.spent)} of ${usd(plan.daily_budget_usd)}` : "")));
     card.lastChild.style.marginTop = "10px";
@@ -259,14 +289,20 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 // ---- One agent ----
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
-  if (!a) { $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
+  if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
     fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString()), fact("AI answer time", t.latency == null ? "–" : (t.latency / 1000).toFixed(1) + "s"));
   const h = el("h1", a.name);
-  $("a-head").replaceChildren(box("row", h, stateOf(a)), el("p", st.hostname ? `${st.hostname}, ${st.os}/${st.arch}, liberod ${st.version}` : "No report yet", "dim"),
+  $("a-head").replaceChildren(box("row", h, stateOf(a)), el("p", st.hostname ? JOBS[plan.job] : "No report yet", "dim"),
     ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []), box("card", facts, meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total)));
+  const booted = st.uptime_s != null && a.last_seen ? a.last_seen - st.uptime_s * 1000 : null, on = a.state === "online";
+  const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
+  $("a-head").append(el("h2", "Machine"), box("card facts", fact("Up for", on && booted ? span(st.uptime_s) : "–"), fact("Last started", booted ? date(booted) : "–"),
+      fact("Hostname", st.hostname || "–"), fact("System", st.os ? `${st.os}/${st.arch}` : "–"), fact("CPUs", st.cpus ?? "–"), fact("Memory", size(st.mem_total)), fact("Disk", size(st.disk_total))),
+    el("h2", "Agent"), box("card facts", fact("Birthday", date(a.created_at)), fact("Age", span((last.now - a.created_at) / 1000)), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"),
+      fact("Connected for", on && a.connected_at ? span((last.now - a.connected_at) / 1000) : "–"), fact("Connects from", a.ip || "–"), fact("Version", st.version || "–"), box("", el("div", "Fingerprint", "dim small"), print)));
   const issues = last.issues.filter((x) => x.agent_id === id);
   $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...issues.map((x) => issueCard(x, false))) : el("p", "None.", "dim"));
 }
@@ -280,6 +316,7 @@ async function drawPast(id) {
 }
 function buildAgent(id) {
   const a = last.agents.find((x) => x.id === id);
+  $("a-end")?.remove();
   if (!a || a.state === "pending") { $("a-forms").replaceChildren(); return; }
   const plan = a.assignment, o = plan.options;
   const area = (value) => { const t = el("textarea"); t.value = (value || []).join("\n"); t.spellcheck = false; return t; };
@@ -310,15 +347,13 @@ function buildAgent(id) {
       if (await act(`/api/agents/${id}/secret`, { name, sealed })) buildAgent(id);
     } catch (e) { fail(e.message || "This browser can't seal secrets."); }
   });
-  const print = el("p", "", "detail"); fingerprint(a).then((x) => { print.textContent = "Fingerprint " + x; });
-  let sure = false;
-  const revoke = button("Revoke this agent", async () => {
-    if (!sure) { sure = true; revoke.textContent = "Confirm: disconnect it for good"; return; }
-    if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/";
-  }, "danger");
+  const remove = button("Delete agent…", () => danger({ title: `Delete ${a.name}?`, word: a.name, action: "Delete agent",
+    points: ["It is disconnected at once and can't come back.", "Its job, settings and secrets are deleted.", "Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."],
+    run: async () => { if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/"; } }), "danger");
+  const end = box("row", remove); end.style.marginTop = "40px";
+  $("a-past").after(end); end.id = "a-end";
   $("a-forms").replaceChildren(el("h2", "Job"), box("card", box("fields", field("Job", job), field("AI model", model), field("Daily AI credit, USD", budget)), extra, save),
-    el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret),
-    el("h2", "Identity"), box("card", print, revoke));
+    el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret));
 }
 
 // ---- Settings ----

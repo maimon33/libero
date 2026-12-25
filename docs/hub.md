@@ -120,12 +120,20 @@ isn't approved within 24 hours is removed. On Linux, run the same line again to 
 
 The code can also be left out of the line. The installer then asks for it.
 
+To remove an agent, delete it on its page, which cuts it off at once. Then clean up the machine, which is also needed
+before you can add that machine again. On Linux:
+
+```sh
+sudo systemctl disable --now liberod
+sudo rm -rf /usr/local/bin/liberod /etc/systemd/system/liberod.service /etc/libero /var/lib/libero
+```
+
 ### Windows
 
 The agent runs from Task Scheduler as Local Service, an account with few rights. The program and `policy.json` are in
 `C:\Program Files\Libero`, and its key is in `C:\ProgramData\Libero`. It has only the system monitor for now. Windows
 gives no load average, so it watches memory and disk. To remove it, run
-`Unregister-ScheduledTask liberod`, delete both folders, and revoke it on the page.
+`Unregister-ScheduledTask liberod`, delete both folders, and delete the agent on the page.
 
 ### Kubernetes
 
@@ -136,7 +144,7 @@ pull an image, can't start or can't be scheduled, and for nodes in trouble. Copi
 - Its identity is in the Secret `libero/liberod-identity`, so it survives a new pod. Anyone who can read that Secret
   can act as the agent, so limit who can read Secrets in the `libero` namespace.
 - To update, run the installer again and leave the code empty. To remove it, run `kubectl delete namespace libero`
-  and `kubectl delete clusterrole,clusterrolebinding liberod`, then revoke it on the page.
+  and `kubectl delete clusterrole,clusterrolebinding liberod`, then delete the agent on the page.
 
 ## Notifications
 

@@ -345,6 +345,21 @@ test("a new agent can do nothing until its fingerprint is approved", async () =>
   assert.equal(await act(b.id, "approve", { fingerprint: printOf(b.key.pub, b.key.box) }), 409);
 });
 
+test("an approval alert says how it ended, and the page gets the facts about an agent", async () => {
+  const titles = async (id) => (await state()).alerts.filter((x) => x.agent_id === id && x.kind === "approval").map((x) => x.title);
+  const yes = await enrolled("joiner", false), no = await enrolled("stranger", false);
+  assert.deepEqual(await titles(yes.id), ["Waiting for your approval"]);
+  assert.equal(await act(yes.id, "approve", { fingerprint: printOf(yes.key.pub, yes.key.box) }), 200);
+  assert.equal(await act(no.id, "revoke"), 200);
+  assert.deepEqual([await titles(yes.id), await titles(no.id)], [["Joined and was approved"], ["Asked to join and was rejected"]]);
+  assert.equal((await agentNamed("joiner")).connected_at, null);
+  const c = await login(yes), a = await agentNamed("joiner");
+  assert.ok(a.approved_at >= a.created_at && a.connected_at >= a.approved_at);
+  assert.equal(await act(yes.id, "revoke"), 200);
+  assert.equal(await c.closed, 4003);
+  assert.deepEqual(await titles(yes.id), ["Joined and was approved"], "deleting it later doesn't change that");
+});
+
 test("model calls: signed once, limited to the assigned model and credit", async () => {
   const a = await enrolled("thinker");
   assert.equal((await ask(a)).status, 403, "no model yet");
