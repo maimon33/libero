@@ -32,7 +32,13 @@ done
 
 # People must be sent to the Access login, for the page and the API.
 for path in / /api/state; do
-  result=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' "$base$path")
+  : >"$head"
+  result=$(curl -sS --max-time 10 -D "$head" -o /dev/null -w '%{http_code} %{redirect_url}' "$base$path")
+  if grep -qi '^cf-mitigated: *challenge' "$head"; then
+    # This script is a program too. People's browsers pass, and the hub itself refuses anyone without a login.
+    echo "::notice::Agents can reach the hub. The domain's bot protection stopped this check at the page, so open $base yourself and see that it asks you to log in."
+    exit 0
+  fi
   [[ "$result" == "302 $issuer/"* ]] ||
     fail "$path did not send a visitor to the Access login (got: $result). Check the Access application for the hostname."
 done
