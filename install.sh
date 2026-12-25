@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs or updates the Libero agent on a Linux machine with systemd.
-#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- https://your-hub [code]
+#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- HUB [code]
+# The page fills in HUB: the address for agents, https://libero-hub.<account>.workers.dev
 set -eu
 
 main() {
@@ -16,7 +17,7 @@ main() {
     *) die "no build for $(uname -m)" ;;
   esac
   enrolled=/var/lib/libero/agent.json
-  [ -f "$enrolled" ] || [ -n "$hub" ] || die "give the address of your hub, such as https://libero.example.com"
+  [ -f "$enrolled" ] || [ -n "$hub" ] || die "the agents' address from the page, such as https://libero-hub.YOUR-ACCOUNT.workers.dev"
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT

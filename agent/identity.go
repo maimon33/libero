@@ -15,12 +15,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // identity is stored in agent.json, readable only by the agent's own user.
 type identity struct {
-	Hub     string `json:"hub"` // origin only, such as https://libero.example.com
+	Hub     string `json:"hub"` // origin only, such as https://libero-hub.example.workers.dev
 	AgentID string `json:"agent_id"`
 	Name    string `json:"name"`
 	Seed    []byte `json:"private_key"` // Ed25519: proves who this agent is
@@ -46,7 +47,7 @@ func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 func hubOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-		return "", fmt.Errorf("--hub must look like https://libero.example.com")
+		return "", fmt.Errorf("--hub must look like https://libero-hub.example.workers.dev; the page shows yours")
 	}
 	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
@@ -108,6 +109,10 @@ func enroll(ctx context.Context, rawHub, code, dir string) error {
 		return err
 	}
 	defer res.Body.Close()
+	// A login page or a bot check answered, not the hub.
+	if !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
+		return fmt.Errorf("%s is not the address for agents (HTTP %d); use the one that the page shows next to the code", hub, res.StatusCode)
+	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("the hub refused enrollment (HTTP %d); the code may be used or expired", res.StatusCode)
 	}

@@ -143,3 +143,18 @@ func TestDocker(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrollAtTheWrongAddress(t *testing.T) {
+	for _, code := range []int{200, 302, 403} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Location", "https://team.cloudflareaccess.com/")
+			w.WriteHeader(code)
+		}))
+		err := enroll(t.Context(), srv.URL, "code", t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "is not the address for agents") {
+			t.Error(code, err)
+		}
+		srv.Close()
+	}
+}

@@ -21,7 +21,7 @@ var version = "dev"
 const exitRevoked = 78
 
 const usage = `usage:
-  liberod enroll --hub https://hub.example.com [--state DIR]   register this machine (asks for the code)
+  liberod enroll --hub ADDRESS [--state DIR]   register this machine (asks for the code)
   liberod run [--state DIR] [--policy FILE]                    connect and work
   liberod fingerprint [--state DIR]                            show it again
   liberod version`
@@ -34,7 +34,7 @@ func main() {
 	}
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	state := flags.String("state", defaultState, "directory holding this agent's key")
-	hub := flags.String("hub", "", "hub address, such as https://libero.example.com")
+	hub := flags.String("hub", "", "the agents' address, shown on the page next to the code")
 	policyPath := flags.String("policy", defaultPolicy, "what this machine allows the hub to ask for")
 	flags.Parse(os.Args[2:])
 
