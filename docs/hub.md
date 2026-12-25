@@ -133,6 +133,17 @@ sudo systemctl disable --now liberod
 sudo rm -rf /usr/local/bin/liberod /etc/systemd/system/liberod.service /etc/libero /var/lib/libero
 ```
 
+### Stored data
+
+An agent's page shows what the agent itself uses on the machine, and what the hub keeps for it. There you can delete its
+history, check answers, alerts and AI call records. Open issues stay, and today's AI calls too, because they count
+towards the daily credit. **Settings** shows the size of the whole database, and what deleted agents left behind.
+
+Nothing grows without end. On each agent's page you choose how much to keep: at most 5 to 500 MB, and for 1 to 90 days.
+The start values are 20 MB and 90 days. The charts go back 30 days at most. Every 6 hours, the hub deletes what is too
+old, and then the oldest data of agents above their size, alerts and past
+issues first. On the machine, the agent keeps only its settings and at most 20 open issues, so nothing builds up there.
+
 ### Windows
 
 The agent runs from Task Scheduler as Local Service, an account with few rights. The program and `policy.json` are in

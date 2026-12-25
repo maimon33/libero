@@ -40,6 +40,7 @@ func (id identity) askModel(ctx context.Context, system, prompt string) (string,
 	req.Header.Set("X-Libero-Time", now)
 	req.Header.Set("X-Libero-Nonce", nonce)
 	req.Header.Set("X-Libero-Signature", id.sign("libero-model-v1\n"+id.Hub+"\n"+id.AgentID+"\n"+now+"\n"+nonce+"\n"+hex.EncodeToString(sum[:])))
+	bytesSent.Add(uint64(len(body)))
 	client := httpClient()
 	client.Timeout = 0 // ctx sets the limit
 	res, err := client.Do(req)
@@ -51,7 +52,9 @@ func (id identity) askModel(ctx context.Context, system, prompt string) (string,
 		Text  string `json:"text"`
 		Error string `json:"error"`
 	}
-	json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&reply)
+	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	bytesGot.Add(uint64(len(data)))
+	json.Unmarshal(data, &reply) // no JSON leaves it empty, and the status below decides
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("model call: %s (HTTP %d)", reply.Error, res.StatusCode)
 	}

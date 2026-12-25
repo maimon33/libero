@@ -90,6 +90,7 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <div id="a-history"></div>
     <div id="a-checks"></div>
     <div id="a-facts"></div>
+    <div id="a-stored"></div>
     <div id="a-forms"></div>
     <div id="a-past"></div>
   </section>
@@ -107,6 +108,9 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <p class="dim">Alerts are always on the Alerts page. Add a channel to get them somewhere else too.</p>
     <div id="channels" class="stack"></div>
     <div id="ch-add" class="card"></div>
+    <h2>Storage</h2>
+    <p id="st-note" class="dim"></p>
+    <div id="storage" class="card list"></div>
     <h2>Activity</h2>
     <div id="events" class="card list"></div>
   </section>
@@ -137,7 +141,7 @@ const jobNames = (a) => a.assignment.jobs.map((j) => JOBS[j.job]).join(", ") || 
 const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of", logs: "Last logs of" };
 const checkName = (what) => { const i = what.indexOf(":"); return i < 0 ? CHECKS[what] || what : `${CHECKS[what.slice(0, i)] || what.slice(0, i)} ${what.slice(i + 1)}`; };
 const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up", restart: "Machine restarted", outdated: "Agent out of date" };
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -175,6 +179,7 @@ function span(s) {
 }
 const size = (b) => { if (b == null) return "–"; const g = b / 2 ** 30; return g >= 1024 ? (g / 1024).toFixed(1) + " TB" : g.toFixed(g < 10 ? 1 : 0) + " GB"; };
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { timeStyle: "short" });
+const bytes = (n) => { if (n == null) return "–"; const i = n < 1000 ? 0 : n < 1e6 ? 1 : n < 1e9 ? 2 : 3, v = n / 1000 ** i; return `${v.toFixed(i && v < 10 ? 1 : 0)} ${["bytes", "KB", "MB", "GB"][i]}`; };
 const date = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 /** Asks before something that can't be undone. With `word`, it has to be typed first. */
 function danger({ title, points, word, action, run }) {
@@ -224,8 +229,8 @@ async function open() {
   for (const a of document.querySelectorAll("nav a")) a.toggleAttribute("aria-current", a.hash === (view === "home" || view === "agent" ? "#/" : "#/" + view));
   scrollTo(0, 0); fail("");
   if (!last) return;
-  if (view === "agent") { for (const x of ["a-history", "a-checks", "a-past"]) $(x).replaceChildren(); buildAgent(id); drawPast(id); }
-  if (view === "settings") buildChannelForm();
+  if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-past"]) $(x).replaceChildren(); buildAgent(id); drawPast(id); }
+  if (view === "settings") { buildChannelForm(); drawStorage(); }
   await draw();
 }
 
@@ -303,7 +308,7 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 // ---- One agent ----
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
-  if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-history", "a-facts", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
+  if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
@@ -316,8 +321,11 @@ function drawAgent(id) {
   const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
   $("a-facts").replaceChildren(el("h2", "Machine"), box("card facts", fact("Up for", on && booted ? span(st.uptime_s) : "–"), fact("Last started", booted ? date(booted) : "–"),
       fact("Hostname", st.hostname || "–"), fact("System", st.os ? `${st.os}/${st.arch}` : "–"), fact("CPUs", st.cpus ?? "–"), fact("Memory", size(st.mem_total)), fact("Disk", size(st.disk_total))),
-    el("h2", "Agent"), box("card facts", fact("Birthday", date(a.created_at)), fact("Age", span((last.now - a.created_at) / 1000)), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"),
-      fact("Connected for", on && a.connected_at ? span((last.now - a.connected_at) / 1000) : "–"), fact("Connects from", a.ip || "–"), fact("Version", st.version || "–"), box("", el("div", "Fingerprint", "dim small"), print)));
+    el("h2", "Agent"), box("card facts", fact("Birthday", `${date(a.created_at)} (${span((last.now - a.created_at) / 1000)} old)`), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"),
+      fact("Connected for", on && a.connected_at ? span((last.now - a.connected_at) / 1000) : "–"), fact("Connects from", a.ip || "–"), fact("Version", st.version || "–"), box("", el("div", "Fingerprint", "dim small"), print)),
+    el("h2", "What the agent itself uses"), st.self_up_s == null ? el("p", a.old ? "Update the agent to see this." : "Not reported yet.", "dim") : box("card facts",
+      fact("Memory", bytes(st.self_mem)), fact("CPU", st.self_cpu_s == null ? "–" : `${(100 * st.self_cpu_s / Math.max(1, st.self_up_s)).toFixed(2)}% of one CPU`), fact("Program and files", bytes(st.self_disk)),
+      fact("Sent to the hub", bytes(st.self_sent)), fact("Received", bytes(st.self_received)), fact("Counted for", span(st.self_up_s))));
   const issues = last.issues.filter((x) => x.agent_id === id);
   $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...issues.map((x) => issueCard(x, false))) : el("p", "None.", "dim"));
 }
@@ -328,8 +336,9 @@ function muteRow(a) {
     : box("row small", el("span", "Mute its messages for", "dim"), ...[[60, "1 hour"], [480, "8 hours"], [1440, "1 day"], [10080, "1 week"]].map(([m, t]) => button(t, () => mute(m))));
   if (row) row.style.margin = "0 0 14px"; return row || "";
 }
+const targetOf = (a) => (a.status?.os === "windows" ? "windows" : a.assignment.jobs.some((j) => j.job === "kubernetes") ? "k8s" : "linux");
 function updateCard(a) {
-  const st = a.status, k8s = a.assignment.jobs.some((j) => j.job === "kubernetes"), target = st.os === "windows" ? "windows" : k8s ? "k8s" : "linux";
+  const st = a.status, target = targetOf(a);
   const cmd = el("pre", TARGETS[target].command(last.agent_url, "").trim());
   const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. Run this on the machine; it keeps its identity.`), cmd, copier("Copy command", () => cmd.textContent));
   card.style.marginBottom = "12px"; return card;
@@ -390,10 +399,30 @@ function drawChecks(id, past) {
   const how = a.old ? "Update the agent first." : a.status?.os === "windows" ? "Not available on Windows yet." : 'This machine allows none. To allow some, add for example "checks": ["disk", "processes", "ports", "service", "logs"] to its /etc/libero/policy.json, and restart liberod. The last two cover the services in "log_units".';
   $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : el("p", how, "dim"), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
 }
+const STORED = { history: ["Memory, disk and load history", "The charts start again from now."], checks: ["Check answers", "The answers to all checks of this agent are deleted."],
+  alerts: ["Alerts and past issues", "Issues that are open now stay, and so do messages that still have to be sent."], usage: ["AI call records", "Records before today are deleted. Today's stay, because they count towards the daily credit."] };
+function drawStored(id, stored) {
+  const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-stored").replaceChildren();
+  const purge = (what, title, points) => danger({ title, points, action: "Delete data", run: async () => { await act(`/api/agents/${id}/purge`, { what }); drawPast(id); } });
+  const sum = stored.reduce((n, s) => n + s.bytes, 0);
+  const rows = stored.map((s) => { const [name, note] = STORED[s.what], b = button("Delete", () => purge(s.what, `Delete ${name.toLowerCase().replace("ai ", "AI ")} of ${a.name}?`, [note])); b.disabled = !s.rows;
+    return box("", box("row", el("span", name, "grow"), el("span", s.rows ? `${s.rows.toLocaleString()} ${s.rows === 1 ? "row" : "rows"}, about ${bytes(s.bytes)}` : "empty", "when"), b)); });
+  const all = button("Delete all of it", () => purge("all", `Delete all stored data of ${a.name}?`, [...Object.values(STORED).map(([, note]) => note), "The agent, its jobs and its secrets stay."]), "danger"); all.disabled = !sum; all.style.marginTop = "10px";
+  const mb = pick([5, 20, 100, 500].map((n) => [n, `${n} MB`]), a.limit_mb), days = pick([[1, "1 day"], [7, "7 days"], [30, "30 days"], [90, "90 days"]], a.keep_days);
+  const save = button("Save", async () => {
+    const less = Number(mb.value) < a.limit_mb || Number(days.value) < a.keep_days, body = { limit_mb: Number(mb.value), keep_days: Number(days.value) };
+    const run = async () => { await act(`/api/agents/${id}/storage`, body); drawPast(id); };
+    if (less) danger({ title: `Keep less data of ${a.name}?`, action: "Save and delete", run, points: [`Data older than ${plural(body.keep_days, "day")} is deleted now, and so is the oldest data above ${body.limit_mb} MB.`, "Open issues and today's AI calls stay."] }); else run();
+  }, "primary");
+  const limits = box("card", el("p", `About ${bytes(sum)} of ${a.limit_mb} MB is used. The oldest data is deleted by itself, whichever limit is reached first.`, "dim"),
+    box("fields", field("Keep at most", mb), field("Keep for", days)), save, el("p", "Checked every 6 hours. The charts go back 30 days at most.", "dim small"));
+  limits.style.marginBottom = "10px"; limits.lastChild.style.marginTop = "8px";
+  $("a-stored").replaceChildren(el("h2", "Stored in the hub"), limits, box("card list", ...rows), all);
+}
 async function drawPast(id) {
   let past; try { past = await call(`/api/agents/${id}?days=${days}`); } catch { return; }
   if (route().id !== id || !last.agents.some((a) => a.id === id)) return;
-  drawHistory(id, past); drawChecks(id, past);
+  drawHistory(id, past); drawChecks(id, past); drawStored(id, past.stored);
   const alerts = last.alerts.filter((a) => a.agent_id === id).slice(0, 20);
   $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", el("span", x.title, "grow"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
     el("h2", "Recent alerts"), alerts.length ? box("card list", ...alerts.map(alertRow)) : el("p", "None.", "dim"));
@@ -473,6 +502,12 @@ function buildChannelForm() {
     await act(`/api/channels/${r.id}/test`, {});
   }, "primary");
   $("ch-add").replaceChildren(el("h3", "Add a channel"), box("fields", field("Type", type)), help, extra, f.node, el("p", "", "small"), add, result);
+}
+async function drawStorage() {
+  let s; try { s = await call("/api/storage"); } catch { return; }
+  $("st-note").textContent = `The hub's database takes ${bytes(s.total)}. Sizes for each agent are estimates.`;
+  $("storage").replaceChildren(...(s.agents.length ? s.agents.map((a) => box("", box("row", a.gone ? el("span", a.name, "grow") : box("grow", link("#/agent/" + a.id, a.name)), a.gone && el("span", "deleted", "tag"), el("span", "about " + bytes(a.bytes), "when"),
+    a.gone && button("Delete what's left", () => danger({ title: `Delete what's left of ${a.name}?`, action: "Delete data", points: ["Its old alerts, issues and AI call records are deleted.", "The activity log below stays."], run: async () => { await act(`/api/agents/${a.id}/purge`, { what: "all" }); drawStorage(); } }), "danger")))) : [el("div", "Nothing yet.", "empty")]));
 }
 let editing = null;
 function drawSettings() {

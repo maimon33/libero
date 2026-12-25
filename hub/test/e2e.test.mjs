@@ -321,6 +321,8 @@ test("the real agent enrolls, reports, reconnects and stops when revoked", async
   assert.match(done.output, /MOUNT +USED/);
   const past = await (await fetch(`${DEV}/api/agents/${a.id}?days=7`)).json();
   assert.equal(past.checks[0].id, checkId);
+  const own = (await agentNamed("real")).status;
+  assert.ok(own.self_mem > 1e6 && own.self_cpu_s > 0 && own.self_disk > 1e6 && own.self_sent > 100 && own.self_received > 100, JSON.stringify(own));
   assert.ok(past.metrics.length >= 1 && past.metrics[0].disk > 0 && past.metrics[0].mem > 0);
 
   // Restart the hub: the agent comes back by itself, and the hub still knows it.
@@ -381,8 +383,9 @@ test("an approval alert says how it ended, and the page gets the facts about an 
 
 test("restarts, old versions, history, and answers nobody asked for", async () => {
   const a = await enrolled("steady"), c = await login(a), other = await login(await enrolled("nosy"));
+  const { latest } = await state();
   const mine = async () => (await state()).alerts.filter((x) => x.agent_id === a.id && x.kind !== "approval").map((x) => x.kind);
-  const beat = async (m) => { c.send({ v: 1, type: "status", hostname: "h", version: "v0.2.0", cpus: 2, checks: ["disk", "bad name", 7, "service:nginx"], ...m });
+  const beat = async (m) => { c.send({ v: 1, type: "status", hostname: "h", version: latest, cpus: 2, checks: ["disk", "bad name", 7, "service:nginx"], ...m });
     await until("report", async () => (await agentNamed("steady")).status?.uptime_s === m.uptime_s); };
   await beat({ uptime_s: 90_000, load1: 1, mem_used: 1, mem_total: 4, disk_used: 1, disk_total: 2 });
   await beat({ uptime_s: 90_060, load1: 4, mem_used: 2, mem_total: 4, disk_used: 1, disk_total: 2 });
@@ -461,6 +464,50 @@ test("model calls: signed once, limited to the assigned model and credit", async
 
   assert.equal(await act(a.id, "revoke"), 200);
   assert.equal((await ask(a)).status, 403);
+});
+
+test("stored data: counted, deleted on request, and never at the cost of a limit", async () => {
+  const a = await enrolled("hoarder"), b = await enrolled("neighbour"), c = await login(a), d = await login(b);
+  for (const [x, w] of [[a, c], [b, d]]) {
+    assert.equal(await act(x.id, "assignment", PLAN), 200);
+    w.send({ v: 1, type: "status", hostname: "h", uptime_s: 5, mem_used: 1, mem_total: 2 });
+    w.send({ v: 1, type: "issues", issues: [{ key: "k1", title: "Over", detail: "x", count: 1 }, { key: "k2", title: "Open", detail: "x", count: 1 }] });
+    w.send({ v: 1, type: "issues", issues: [{ key: "k2", title: "Open", detail: "x", count: 1 }] });
+    assert.equal((await ask(x)).status, 200);
+  }
+  const stored = async (id) => Object.fromEntries((await (await fetch(`${DEV}/api/agents/${id}`)).json()).stored.map((s) => [s.what, s.rows]));
+  await until("rows", async () => (await stored(b.id)).alerts >= 5);
+  const other = await stored(b.id), spent = (await agentNamed("hoarder")).today.spent;
+  assert.ok(spent > 0 && (await stored(a.id)).history === 1);
+  for (const bad of ["", "agents", "secrets", "constructor"]) assert.equal(await act(a.id, "purge", { what: bad }), 409, bad);
+  assert.equal(await act(a.id, "purge", { what: "history" }), 200);
+  assert.equal((await stored(a.id)).history, 0);
+  assert.equal(await act(a.id, "purge", { what: "all" }), 200);
+  assert.deepEqual(await stored(a.id), { history: 0, checks: 0, alerts: 1, usage: 1 }, "the open issue and today's call stay");
+  assert.equal((await agentNamed("hoarder")).today.spent, spent, "deleting data doesn't renew the credit");
+  assert.deepEqual(await stored(b.id), other, "other agents keep theirs");
+  // Above the limit, the oldest goes and what is open stays. 1 MB of alerts takes about 700 long ones.
+  for (const bad of [[0, 90], [1.5, 90], [5000, 90], ["20", 90], [20, 0], [20, 91], [20]]) assert.equal(await act(a.id, "storage", { limit_mb: bad[0], keep_days: bad[1] }), 400, String(bad));
+  const long = "y".repeat(500), size = async () => (await (await fetch(DEV + "/api/storage")).json()).agents.find((x) => x.id === a.id).bytes;
+  for (let i = 0; i < 90; i++) c.send({ v: 1, type: "issues", issues: [{ key: "k2", title: "Open", detail: "x", count: 1 }, ...Array.from({ length: 19 }, (_, n) => ({ key: `r${i}-${n}`, title: `Round ${i}`, detail: long, explanation: long + long, count: 1 }))] });
+  await until("over 1 MB", async () => (await size()) > 1.6e6, 30_000);
+  await until("all rounds", async () => (await state()).issues.some((i) => i.title === "Round 89"));
+  assert.deepEqual([(await agentNamed("hoarder")).limit_mb, (await agentNamed("hoarder")).keep_days], [20, 90]);
+  assert.equal(await act(a.id, "storage", { limit_mb: 1, keep_days: 7 }), 200);
+  const left = await size();
+  assert.ok(left < 0.9e6 && left > 0.5e6, `kept ${left}`);
+  assert.equal((await state()).issues.filter((i) => i.agent_name === "hoarder").length, 20, "open issues stay");
+  assert.equal((await agentNamed("hoarder")).today.spent, spent);
+  const past = (await (await fetch(`${DEV}/api/agents/${a.id}`)).json()).issues;
+  assert.equal(past[0].title, "Round 88", "the newest stay");
+  assert.ok((await state()).events.some((e) => e.action === "agent.trimmed" && e.agent_name === "hoarder"));
+  const listed = async (id) => (await (await fetch(DEV + "/api/storage")).json()).agents.find((x) => x.id === id);
+  assert.equal(await act(b.id, "revoke"), 200);
+  assert.deepEqual([(await listed(b.id)).gone, (await listed(b.id)).bytes > 0], [true, true]);
+  assert.equal(await act(b.id, "purge", { what: "all" }), 200);
+  assert.equal((await stored(b.id)).alerts, 0);
+  assert.equal(await (await dial(b.id)).closed, 1006, "a cleaned up agent stays out");
+  assert.equal(await act(a.id, "revoke"), 200);
 });
 
 test("notifications: right channel, right agent, no leaks, no noise", async () => {

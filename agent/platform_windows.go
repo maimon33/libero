@@ -20,6 +20,7 @@ var (
 	kernel32       = syscall.NewLazyDLL("kernel32.dll")
 	memoryStatus   = kernel32.NewProc("GlobalMemoryStatusEx")
 	diskFreeSpace  = kernel32.NewProc("GetDiskFreeSpaceExW")
+	processMemory  = kernel32.NewProc("K32GetProcessMemoryInfo")
 	tickCount64    = kernel32.NewProc("GetTickCount64")
 	systemDrivePtr = func() *uint16 {
 		drive := os.Getenv("SystemDrive")
@@ -52,4 +53,29 @@ func (s *status) platform() {
 		used, total := size-free, size
 		s.DiskUsed, s.DiskTotal = &used, &total
 	}
+}
+
+func ownMemory() *uint64 {
+	var m struct {
+		size, faults                                                                       uint32
+		peak, workingSet, peakPaged, paged, peakNonPaged, nonPaged, pagefile, peakPagefile uintptr
+	}
+	m.size = uint32(unsafe.Sizeof(m))
+	self, _ := syscall.GetCurrentProcess()
+	if ok, _, _ := processMemory.Call(uintptr(self), uintptr(unsafe.Pointer(&m)), uintptr(m.size)); ok == 0 {
+		return nil
+	}
+	n := uint64(m.workingSet)
+	return &n
+}
+
+func ownCPU() *float64 {
+	var created, ended, kernel, user syscall.Filetime
+	self, _ := syscall.GetCurrentProcess()
+	if syscall.GetProcessTimes(self, &created, &ended, &kernel, &user) != nil {
+		return nil
+	}
+	ticks := func(f syscall.Filetime) uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
+	s := float64(ticks(kernel)+ticks(user)) / 1e7 // each tick is 100 nanoseconds
+	return &s
 }
