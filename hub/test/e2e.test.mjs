@@ -66,7 +66,7 @@ function keypair() {
 const enrollBody = (key, code, origin = DEV) => ({ code, public_key: key.pub, box_key: key.box, signature: key.sign(`libero-enroll-v2\n${origin}\n${code}\n${key.pub}\n${key.box}`) });
 const printOf = (pub, box) => createHash("sha256").update(`libero-fingerprint-v1\n${pub}\n${box}`).digest("hex").slice(0, 32).match(/.{4}/g).join("-");
 const act = async (id, action, body = {}) => (await post(DEV, `/api/agents/${id}/${action}`, body)).status;
-const PLAN = { job: "none", options: {}, model: "claude-haiku-5-5", daily_budget_usd: 1 };
+const PLAN = { jobs: [], model: "claude-haiku-5-5", daily_budget_usd: 1 };
 /** The same sealing that the page does. */
 async function seal(agent, name, text) {
   const c = webcrypto.subtle, to = Buffer.from(agent.box_key, "base64url"), once = await c.generateKey({ name: "X25519" }, true, ["deriveBits"]);
@@ -258,7 +258,7 @@ test("the real agent enrolls, reports, reconnects and stops when revoked", async
 
   const log = join(tmp, "app.log"), policy = join(tmp, "policy.json");
   writeFileSync(log, "");
-  writeFileSync(policy, JSON.stringify({ jobs: ["system", "logs"], log_files: [log], log_units: [], docker: "", model: true }), { mode: 0o644 });
+  writeFileSync(policy, JSON.stringify({ jobs: ["system", "logs"], checks: ["disk", "processes"], log_files: [log], log_units: [], docker: "", model: true }), { mode: 0o644 });
   const agent = start(liberod, ["run", "--state", dir, "--policy", policy]);
   await until("waiting", () => agent.out.includes(`waiting for approval on the page; fingerprint ${print}`));
   assert.equal(await act(waiting.id, "approve", { fingerprint: print }), 200);
@@ -266,7 +266,7 @@ test("the real agent enrolls, reports, reconnects and stops when revoked", async
   assert.ok(a.status.hostname && a.status.disk_total > 0);
 
   // Pulls its job, and reports what it finds, with secrets removed and the model's explanation.
-  const job = (body) => act(a.id, "assignment", { ...PLAN, ...body });
+  const job = (...jobs) => act(a.id, "assignment", { ...PLAN, jobs });
   const says = (text) => until(text, async () => (await agentNamed("real")).status.job.startsWith(text));
   assert.equal(await job({ job: "docker", options: {} }), 200);
   await says("refused: this machine's policy does not allow the docker job");
@@ -301,8 +301,27 @@ test("the real agent enrolls, reports, reconnects and stops when revoked", async
   }
   assert.ok(!agent.out.includes("s3cret-value"));
 
+  // A second job runs next to the first, and changing one leaves the other's issues alone.
+  assert.equal(await job({ job: "logs", options: { files: [log] } }, { job: "system", options: { disk_pct: 0.01 } }), 200);
+  await says("logs, system");
+  const mine = async () => (await state()).issues.filter((i) => i.agent_name === "real");
+  const disk = await until("disk issue", async () => (await mine()).find((i) => i.title === "Disk is nearly full"), 30_000);
   assert.equal(await job({ job: "system", options: { disk_pct: 0.01 } }), 200);
-  await until("disk issue", async () => (await state()).issues.some((i) => i.title === "Disk is nearly full"), 30_000);
+  await says("system");
+  await sleep(6000);
+  assert.deepEqual((await mine()).map((i) => i.id), [disk.id], "the same issue is still open");
+
+  // Read-only checks: only what the machine's policy offers.
+  assert.deepEqual((await agentNamed("real")).status.checks, ["disk", "processes"]);
+  const run = async (check) => { const res = await post(DEV, `/api/agents/${a.id}/check`, { check }); return { status: res.status, ...(await res.json()) }; };
+  for (const bad of ["ports", "logs:nginx", "rm -rf /", "disk; id", ""]) assert.equal((await run(bad)).status, 409, bad);
+  const { id: checkId } = await run("disk");
+  const done = await until("the check", async () => { const { check } = await (await fetch(`${DEV}/api/checks/${checkId}`)).json(); return check.state !== "waiting" && check; });
+  assert.equal(done.state, "done");
+  assert.match(done.output, /MOUNT +USED/);
+  const past = await (await fetch(`${DEV}/api/agents/${a.id}?days=7`)).json();
+  assert.equal(past.checks[0].id, checkId);
+  assert.ok(past.metrics.length >= 1 && past.metrics[0].disk > 0 && past.metrics[0].mem > 0);
 
   // Restart the hub: the agent comes back by itself, and the hub still knows it.
   await stop(procs[0], "SIGKILL");
@@ -316,7 +335,7 @@ test("the real agent enrolls, reports, reconnects and stops when revoked", async
   assert.equal(await start(liberod, ["run", "--state", dir]).done, 78, "stays revoked");
   assert.equal(await agentNamed("real"), undefined);
   const actions = (await state()).events.filter((x) => x.agent_name === "real").map((x) => x.action);
-  for (const want of ["enrollment.created", "agent.enrolled", "agent.approved", "agent.assigned", "secret.set", "agent.connected", "agent.revoked"]) {
+  for (const want of ["enrollment.created", "agent.enrolled", "agent.approved", "agent.assigned", "secret.set", "check.run", "agent.connected", "agent.revoked"]) {
     assert.ok(actions.includes(want), want);
   }
   assert.ok(!readFileSync(join(dir, "agent.json"), "utf8").includes(code));
@@ -358,6 +377,51 @@ test("an approval alert says how it ended, and the page gets the facts about an 
   assert.equal(await act(yes.id, "revoke"), 200);
   assert.equal(await c.closed, 4003);
   assert.deepEqual(await titles(yes.id), ["Joined and was approved"], "deleting it later doesn't change that");
+});
+
+test("restarts, old versions, history, and answers nobody asked for", async () => {
+  const a = await enrolled("steady"), c = await login(a), other = await login(await enrolled("nosy"));
+  const mine = async () => (await state()).alerts.filter((x) => x.agent_id === a.id && x.kind !== "approval").map((x) => x.kind);
+  const beat = async (m) => { c.send({ v: 1, type: "status", hostname: "h", version: "v0.2.0", cpus: 2, checks: ["disk", "bad name", 7, "service:nginx"], ...m });
+    await until("report", async () => (await agentNamed("steady")).status?.uptime_s === m.uptime_s); };
+  await beat({ uptime_s: 90_000, load1: 1, mem_used: 1, mem_total: 4, disk_used: 1, disk_total: 2 });
+  await beat({ uptime_s: 90_060, load1: 4, mem_used: 2, mem_total: 4, disk_used: 1, disk_total: 2 });
+  await beat({ uptime_s: 90_120, load1: 1, mem_used: 1, mem_total: 4, disk_used: 1, disk_total: 2 });
+  assert.deepEqual(await mine(), []);
+  assert.deepEqual((await agentNamed("steady")).status.checks, ["disk", "service:nginx"]);
+  const { metrics } = await (await fetch(`${DEV}/api/agents/${a.id}`)).json();
+  assert.deepEqual([Math.max(...metrics.map((m) => m.mem)), Math.max(...metrics.map((m) => m.load)), metrics[0].disk], [50, 2, 50], "keeps the peaks");
+  await beat({ uptime_s: 30 });
+  assert.deepEqual(await mine(), ["restart"]);
+  await beat({ uptime_s: 20, hostname: "another pod" });
+  assert.deepEqual(await mine(), ["restart"], "another machine did not restart");
+  await beat({ uptime_s: 40, hostname: "another pod", version: "v0.1.9" });
+  await beat({ uptime_s: 50, hostname: "another pod", version: "v0.1.9" });
+  assert.deepEqual(await mine(), ["outdated", "restart"], "told once");
+  assert.equal((await agentNamed("steady")).old, true);
+
+  const res = await post(DEV, `/api/agents/${a.id}/check`, { check: "service:nginx" }), { id } = await res.json();
+  assert.deepEqual(await c.next("check"), { v: 1, type: "check", id, check: "service:nginx" });
+  const look = async () => (await (await fetch(`${DEV}/api/checks/${id}`)).json()).check;
+  other.send({ v: 1, type: "check_result", id, ok: true, output: "forged" });
+  await sleep(500);
+  assert.equal((await look()).state, "waiting", "another agent can't answer");
+  c.send({ v: 1, type: "check_result", id, ok: false, output: "real" });
+  await until("answer", async () => (await look()).state === "failed");
+  c.send({ v: 1, type: "check_result", id, ok: true, output: "changed" });
+  await sleep(300);
+  assert.equal((await look()).output, "real", "one answer only");
+
+  // An agent that knows only one job still gets the first.
+  assert.equal(await act(a.id, "assignment", { ...PLAN, jobs: [{ job: "system" }, { job: "websites", options: { urls: ["https://example.com"] } }] }), 200);
+  const cfg = await until("config", () => c.msgs.findLast((m) => m.type === "config" && m.jobs.length === 2));
+  assert.deepEqual([cfg.job, cfg.options.disk_pct, cfg.jobs[1].options], ["system", 90, { urls: ["https://example.com"], cert_days: 14 }]);
+  for (const jobs of [undefined, [{ job: "shell" }], [{ job: "system" }, { job: "system" }], [null], ...["ftp://x.com", "https://a:b@x.com", "https://", "javascript:1"].map((u) => [{ job: "websites", options: { urls: [u] } }])]) {
+    assert.equal(await act(a.id, "assignment", { ...PLAN, jobs }), 400, JSON.stringify(jobs));
+  }
+  for (const minutes of [-1, 1e9, "60", undefined]) assert.equal(await act(a.id, "mute", { minutes }), 400);
+  assert.equal(await act(a.id, "revoke"), 200);
+  assert.equal(await look(), null, "deleting an agent deletes what its checks showed");
 });
 
 test("model calls: signed once, limited to the assigned model and credit", async () => {
@@ -415,7 +479,7 @@ test("notifications: right channel, right agent, no leaks, no noise", async () =
   await until(base, () => fetch(base).then(() => true), 90_000);
   const api = async (path, body) => { const r = await post(base, path, body); return { status: r.status, ...(await r.json()) }; };
   const now = async () => (await fetch(base + "/api/state")).json();
-  const all = ["issue", "resolved", "offline", "online", "approval", "credit"];
+  const all = ["issue", "resolved", "offline", "online", "approval", "credit", "restart", "outdated"];
   try {
     for (const bad of [{ type: "slack", url: "https://evil.example/services/x" }, { type: "webhook", url: "http://10.0.0.1/" }, { type: "webhook", url: "https://a:b@example.com/" },
       { type: "telegram", token: "x", chat: "1" }, { type: "email", from: "a", to: "b" }, { type: "fax" }]) {
@@ -487,6 +551,17 @@ test("notifications: right channel, right agent, no leaks, no noise", async () =
         "X-Libero-Signature": two.sign(`libero-model-v1\n${base}\n${two.id}\n${time}\n${nonce}\n${createHash("sha256").update(body).digest("hex")}`) } })).status, 402);
     }
     await until("credit", () => got.some((m) => m.kind === "credit"));
+
+    // Muted: kept on the page. What is still wrong at the end is sent then, and what is over is not.
+    const told = (text) => got.some((m) => m.raw.includes(text)), open = [bad, { ...bad, key: "k2", title: "Second" }];
+    assert.equal((await api(`/api/agents/${one.id}/mute`, { minutes: 0.15 })).status, 200);
+    one.send({ type: "issues", issues: [...open, { ...bad, key: "m1", title: "Over in time" }, { ...bad, key: "m2", title: "Still wrong" }] });
+    await until("both on the page", async () => (await now()).alerts.filter((a) => ["Over in time", "Still wrong"].includes(a.title)).length === 2);
+    one.send({ type: "issues", issues: [...open, { ...bad, key: "m2", title: "Still wrong" }] });
+    await sleep(4000);
+    assert.ok(!told("Still wrong"), "held back");
+    await until("sent after the mute", () => told("Still wrong"), 15_000);
+    assert.ok(!told("Over in time"));
 
     // Silence, and coming back.
     clearInterval(two.beat); two.ws.close();

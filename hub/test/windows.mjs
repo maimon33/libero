@@ -62,7 +62,7 @@ try {
   assert.equal(status.os, "windows");
   assert.ok(status.mem_total > 1e9 && status.disk_total > 1e9 && status.uptime_s > 0, JSON.stringify(status));
 
-  await post(`/api/agents/${a.id}/assignment`, { job: "system", options: { disk_pct: 0.01 }, model: null, daily_budget_usd: 0 });
+  await post(`/api/agents/${a.id}/assignment`, { jobs: [{ job: "system", options: { disk_pct: 0.01 } }], model: null, daily_budget_usd: 0 });
   await until("an issue", async () => (await (await fetch(HUB + "/api/state")).json()).issues.some((i) => i.title === "Disk is nearly full"));
 
   const acl = ps("icacls C:\\ProgramData\\Libero\\agent.json; (Get-CimInstance Win32_Process -Filter \"Name='liberod.exe'\" | Invoke-CimMethod -MethodName GetOwner).User");

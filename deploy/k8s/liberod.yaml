@@ -47,7 +47,7 @@ kind: ConfigMap
 metadata: { name: liberod-policy, namespace: libero }
 data:
   policy.json: |
-    {"jobs": ["kubernetes"], "log_files": [], "log_units": [], "docker": "", "model": true}
+    {"jobs": ["kubernetes", "websites"], "checks": [], "log_files": [], "log_units": [], "private_sites": [], "docker": "", "model": true}
 ---
 apiVersion: apps/v1
 kind: Deployment

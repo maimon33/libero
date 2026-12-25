@@ -52,12 +52,7 @@ func (s *status) platform() {
 		}
 	}
 
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs("/", &fs); err == nil {
-		size := uint64(fs.Bsize)
-		// Same sum as df: space reserved for root counts as neither used nor free.
-		used := (uint64(fs.Blocks) - uint64(fs.Bfree)) * size
-		total := used + uint64(fs.Bavail)*size
+	if used, total, ok := diskUse("/"); ok {
 		s.DiskUsed, s.DiskTotal = &used, &total
 	}
 }

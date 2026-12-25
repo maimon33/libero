@@ -15,6 +15,7 @@ type status struct {
 	Version       string   `json:"version"`
 	CPUs          int      `json:"cpus"`
 	Job           string   `json:"job"`
+	Checks        []string `json:"checks"` // what the policy lets the hub ask for
 	ConfigVersion int      `json:"config_version"`
 	UptimeS       *float64 `json:"uptime_s,omitempty"`
 	Load1         *float64 `json:"load1,omitempty"`

@@ -26,7 +26,7 @@ func newJob(name string, options json.RawMessage, p policy) (jobFunc, error) {
 	if !p.allowsJob(name) {
 		return nil, fmt.Errorf("this machine's policy does not allow the %s job", name)
 	}
-	if runtime.GOOS == "windows" && name != "system" {
+	if runtime.GOOS == "windows" && name != "system" && name != "websites" {
 		return nil, fmt.Errorf("the %s job is not available on Windows yet", name)
 	}
 	switch name {
@@ -38,8 +38,24 @@ func newJob(name string, options json.RawMessage, p policy) (jobFunc, error) {
 		return dockerJob(options, p)
 	case "kubernetes":
 		return kubernetesJob(options)
+	case "websites":
+		return websitesJob(options, p)
 	}
 	return nil, fmt.Errorf("this agent has no %s job; update liberod", name)
+}
+
+// jobOf tells which job an issue belongs to. The hub has the same list.
+func jobOf(key string) string {
+	switch prefix, _, _ := strings.Cut(key, ":"); prefix {
+	case "log", "logfile", "unit":
+		return "logs"
+	case "k8s":
+		return "kubernetes"
+	case "site":
+		return "websites"
+	default: // system and docker
+		return prefix
+	}
 }
 
 // ---- system: load, memory and disk ----

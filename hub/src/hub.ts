@@ -1,9 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./auth";
-import { EMPTY, type Assignment } from "./assignment";
+import { jobOf, readAssignment, type Assignment } from "./assignment";
 import { b64url, fingerprint, isKey, sha256, verify } from "./crypto";
 import { cost, MAX_OUTPUT_TOKENS } from "./models";
 import { KINDS, send, type Channel, type Kind, type Message } from "./notify";
+import { isOld, LATEST } from "./version";
 
 const CODE_TTL_MS = 15 * 60_000;
 const PENDING_TTL_MS = 24 * 3_600_000;
@@ -19,6 +20,10 @@ const ALERTS_PER_HOUR = 30; // sent per agent; more are only kept on the page
 const SEND_TRIES = 6;
 const MAX_CHANNELS = 10;
 const DAY_MS = 86_400_000;
+const BUCKET_MS = 600_000; // history keeps the highest value of each 10 minutes
+const HISTORY_MS = 30 * DAY_MS;
+const CHECK_WAIT_MS = 30_000;
+const KEEP_CHECKS = 10;
 const MAX_MESSAGE = 65_536;
 
 // Close codes the agent acts on.
@@ -44,7 +49,11 @@ type AgentRow = {
   down_at: number | null;
   connected_at: number | null;
   ip: string | null;
+  muted_until: number | null;
+  told_version: string | null;
 };
+
+type CheckRow = { id: number; what: string; actor: string; at: number; done_at: number | null; ok: number | null; output: string };
 
 type ChannelRow = {
   id: number; type: Channel["type"]; config: string; hint: string; kinds: string; agents: string; page: string;
@@ -95,6 +104,14 @@ export class Hub extends DurableObject<Env> {
         alert_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, tries INTEGER NOT NULL, next_at INTEGER NOT NULL,
         PRIMARY KEY (alert_id, channel_id));
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS metrics (
+        agent_id TEXT NOT NULL, at INTEGER NOT NULL, mem REAL, disk REAL, load REAL, PRIMARY KEY (agent_id, at)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, what TEXT NOT NULL, actor TEXT NOT NULL,
+        at INTEGER NOT NULL, done_at INTEGER, ok INTEGER, output TEXT NOT NULL DEFAULT '');
+      CREATE INDEX IF NOT EXISTS checks_agent ON checks (agent_id, id);
+    `);
     // Agents table from the first version. Its agents become pending and must enroll again.
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(agents)").toArray().map((c) => c.name);
     if (!columns.includes("box_key")) {
@@ -108,6 +125,11 @@ export class Hub extends DurableObject<Env> {
     if (!columns.includes("down_at")) this.sql.exec("ALTER TABLE agents ADD COLUMN down_at INTEGER");
     if (!columns.includes("ip")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN connected_at INTEGER; ALTER TABLE agents ADD COLUMN ip TEXT");
+    }
+    if (!columns.includes("muted_until")) {
+      this.sql.exec("ALTER TABLE agents ADD COLUMN muted_until INTEGER; ALTER TABLE agents ADD COLUMN told_version TEXT");
+      // Channels that wanted every type of alert also want the two new ones.
+      this.sql.exec("UPDATE channels SET kinds = ? WHERE kinds = ?", JSON.stringify(KINDS), JSON.stringify(KINDS.slice(0, 6)));
     }
   }
 
@@ -158,7 +180,7 @@ export class Hub extends DurableObject<Env> {
     if (row.revoked_at === null) {
       const now = Date.now();
       this.sql.exec("UPDATE agents SET revoked_at = ?, assignment = NULL WHERE id = ?", now, id);
-      this.sql.exec("DELETE FROM secrets WHERE agent_id = ?", id);
+      for (const table of ["secrets", "metrics", "checks"]) this.sql.exec(`DELETE FROM ${table} WHERE agent_id = ?`, id);
       this.sql.exec("UPDATE issues SET resolved_at = ? WHERE agent_id = ? AND resolved_at IS NULL", now, id);
       this.dropApprovalMessages(id);
       this.log(actor, row.approved_at === null ? "agent.rejected" : "agent.revoked", row.name);
@@ -170,10 +192,11 @@ export class Hub extends DurableObject<Env> {
   async assign(id: string, assignment: Assignment, actor: string): Promise<string | null> {
     const row = this.approved(id);
     if (!row) return "Approve the agent first.";
-    const old = assignmentOf(row);
-    if (old.job !== assignment.job || JSON.stringify(old.options) !== JSON.stringify(assignment.options)) {
-      // The agent starts over with a new job, so nothing was really resolved and nobody needs to hear about it.
-      this.sql.exec("UPDATE issues SET resolved_at = ? WHERE agent_id = ? AND resolved_at IS NULL", Date.now(), id);
+    // The agent starts over with a job that changed, so nothing was really resolved and nobody needs to hear about it.
+    const old = new Set(readAssignment(row.assignment).jobs.map((j) => JSON.stringify(j)));
+    const same = new Set<string>(assignment.jobs.filter((j) => old.has(JSON.stringify(j))).map((j) => j.job));
+    for (const i of this.sql.exec<{ id: number; key: string }>("SELECT id, key FROM issues WHERE agent_id = ? AND resolved_at IS NULL", id).toArray()) {
+      if (!same.has(jobOf(i.key))) this.sql.exec("UPDATE issues SET resolved_at = ? WHERE id = ?", Date.now(), i.id);
     }
     this.sql.exec("UPDATE agents SET assignment = ? WHERE id = ?", JSON.stringify(assignment), id);
     this.log(actor, "agent.assigned", row.name);
@@ -204,12 +227,58 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
+  /** Holds this agent's messages back. What is still true when the time is up is sent then. */
+  async mute(id: string, minutes: number, actor: string): Promise<string | null> {
+    const row = this.approved(id);
+    if (!row) return "Approve the agent first.";
+    const until = minutes ? Date.now() + minutes * 60_000 : null;
+    this.sql.exec("UPDATE agents SET muted_until = ? WHERE id = ?", until, id);
+    this.sql.exec("UPDATE deliveries SET next_at = ? WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ?)", until ?? Date.now(), id);
+    this.log(actor, until ? "agent.muted" : "agent.unmuted", row.name);
+    await this.schedule(until ?? Date.now());
+    return null;
+  }
+
+  /** Asks a connected agent for one of the read-only checks it offers. The machine's own policy decides what those are. */
+  async runCheck(id: string, what: string, actor: string) {
+    const refuse = (error: string) => ({ ok: false as const, error });
+    const row = this.approved(id);
+    if (!row) return refuse("No such agent.");
+    const offered = row.status ? ((JSON.parse(row.status) as Status).checks ?? []) : [];
+    if (!offered.includes(what)) return refuse("This machine doesn't allow that check.");
+    const ws = this.ctx.getWebSockets(id).find((w) => attachment(w)?.authed);
+    if (!ws) return refuse("The agent is not connected.");
+    const now = Date.now();
+    const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM checks WHERE agent_id = ? AND done_at IS NULL AND at > ?", id, now - CHECK_WAIT_MS).one();
+    if (n >= 3) return refuse("Wait for the other checks to finish.");
+    const { id: check } = this.sql.exec<{ id: number }>(
+      "INSERT INTO checks (agent_id, what, actor, at) VALUES (?, ?, ?, ?) RETURNING id", id, what, actor, now).one();
+    // The output may be private, so only the last ones are kept.
+    this.sql.exec("DELETE FROM checks WHERE agent_id = ?1 AND id <= (SELECT id FROM checks WHERE agent_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)", id, KEEP_CHECKS);
+    this.log(actor, "check.run", row.name);
+    ws.send(JSON.stringify({ v: 1, type: "check", id: check, check: what }));
+    return { ok: true as const, id: check };
+  }
+
+  async check(id: number) {
+    const row = this.sql.exec<CheckRow>("SELECT id, what, actor, at, done_at, ok, output FROM checks WHERE id = ?", id).toArray()[0];
+    return row ? showCheck(row) : null;
+  }
+
+  private saveCheck(ws: WebSocket, agentId: string, msg: Record<string, unknown>): void {
+    if (!Number.isSafeInteger(msg.id) || typeof msg.output !== "string") return close(ws, CLOSE_BAD_MESSAGE, "bad check");
+    // An agent can only answer what it was asked, and only once.
+    this.sql.exec("UPDATE checks SET done_at = ?, ok = ?, output = ? WHERE id = ? AND agent_id = ? AND done_at IS NULL",
+      Date.now(), msg.ok === true ? 1 : 0, msg.output.slice(0, 17_000), msg.id as number, agentId);
+  }
+
   /** Hides an issue. It stays hidden until it is resolved and happens again. */
   async dismissIssue(id: number, actor: string): Promise<string | null> {
     const row = this.sql.exec<{ name: string }>(
       "SELECT a.name FROM issues i JOIN agents a ON a.id = i.agent_id WHERE i.id = ? AND i.dismissed_at IS NULL", id).toArray()[0];
     if (!row) return "No such issue.";
     this.sql.exec("UPDATE issues SET dismissed_at = ? WHERE id = ?", Date.now(), id);
+    this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE issue_id = ?)", id);
     this.log(actor, "issue.dismissed", row.name);
     return null;
   }
@@ -263,15 +332,18 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Keeps an alert for the page, and queues it for each channel that wants it. */
-  private alert(kind: Kind, agent: { id: string; name: string }, title: string, detail = "", more: { issue?: number; wait?: number } = {}): void {
+  private alert(kind: Kind, agent: { id: string; name: string }, title: string, detail = "", more: { issue?: number; wait?: number; quiet?: boolean } = {}): void {
     const now = Date.now();
     const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alerts WHERE agent_id = ? AND at > ?", agent.id, now - 3_600_000).one();
     if (n >= ALERTS_PER_HOUR * 5) return; // an agent gone wild must not fill the database
     const { id } = this.sql.exec<{ id: number }>(
       "INSERT INTO alerts (at, kind, agent_id, agent_name, issue_id, title, detail) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
       now, kind, agent.id, agent.name, more.issue ?? null, title, detail).one();
-    if (n >= ALERTS_PER_HOUR) return;
-    const at = now + (more.wait ?? 0);
+    if (n >= ALERTS_PER_HOUR || more.quiet) return;
+    const muted = this.sql.exec<{ muted_until: number | null }>("SELECT muted_until FROM agents WHERE id = ?", agent.id).toArray()[0]?.muted_until ?? 0;
+    // A restart during maintenance is expected. Anything else waits, and goes out if it is still true.
+    if (muted > now && kind === "restart") return;
+    const at = Math.max(now + (more.wait ?? 0), muted);
     let queued = false;
     for (const c of this.sql.exec<ChannelRow>("SELECT * FROM channels").toArray()) {
       const agents = JSON.parse(c.agents) as string[];
@@ -323,10 +395,16 @@ export class Hub extends DurableObject<Env> {
   // ---- State for the page ----
 
   /** One agent's past, for its own page. */
-  async history(id: string) {
+  async history(id: string, days: number) {
+    const span = days === 7 || days === 30 ? days : 1, step = { 1: BUCKET_MS, 7: 6 * BUCKET_MS, 30: 24 * BUCKET_MS }[span];
+    const metrics = this.sql.exec<{ at: number; mem: number | null; disk: number | null; load: number | null }>(
+      "SELECT at - at % ?1 AS at, MAX(mem) AS mem, MAX(disk) AS disk, MAX(load) AS load FROM metrics WHERE agent_id = ?2 AND at >= ?3 GROUP BY 1 ORDER BY 1",
+      step, id, Date.now() - span * DAY_MS).toArray();
+    const checks = this.sql.exec<CheckRow>(
+      "SELECT id, what, actor, at, done_at, ok, output FROM checks WHERE agent_id = ? ORDER BY id DESC", id).toArray().map(showCheck);
     const issues = this.sql.exec<{ id: number; title: string; detail: string; explanation: string; count: number; opened_at: number; resolved_at: number | null; dismissed_at: number | null }>(
       "SELECT id, title, detail, explanation, count, opened_at, resolved_at, dismissed_at FROM issues WHERE agent_id = ? AND (resolved_at IS NOT NULL OR dismissed_at IS NOT NULL) ORDER BY id DESC LIMIT 30", id).toArray();
-    return { issues };
+    return { issues, checks, metrics, step };
   }
 
   async state() {
@@ -357,7 +435,9 @@ export class Hub extends DurableObject<Env> {
           // A dead network can leave a socket looking open, so a late heartbeat overrides it.
           state: a.approved_at === null ? "pending" : !connected ? "offline" : fresh ? "online" : "not responding",
           status: a.status ? (JSON.parse(a.status) as Status) : null,
-          assignment: assignmentOf(a),
+          assignment: readAssignment(a.assignment),
+          muted_until: a.muted_until && a.muted_until > now ? a.muted_until : null,
+          old: isOld(a.status ? (JSON.parse(a.status) as Status).version : null),
           assignment_version: a.assignment_version,
           secrets: this.sql
             .exec<{ name: string }>("SELECT name FROM secrets WHERE agent_id = ? ORDER BY name", a.id)
@@ -465,18 +545,38 @@ export class Hub extends DurableObject<Env> {
     if (!state || !msg) return close(ws, CLOSE_BAD_MESSAGE, "bad message");
     if (!state.authed) return this.authenticate(ws, state, msg);
     if (msg.type === "issues") return this.saveIssues(ws, state.agentId, msg.issues);
+    if (msg.type === "check_result") return this.saveCheck(ws, state.agentId, msg);
     if (msg.type !== "status") return close(ws, CLOSE_BAD_MESSAGE, "unknown message type");
-    this.sql.exec(
-      "UPDATE agents SET last_seen = ?, status = ? WHERE id = ? AND revoked_at IS NULL",
-      Date.now(),
-      JSON.stringify(cleanStatus(msg)),
-      state.agentId,
-    );
     const row = this.approved(state.agentId);
-    if (row?.down_at) {
-      this.sql.exec("UPDATE agents SET down_at = NULL WHERE id = ?", row.id);
-      this.alert("online", row, "Reporting again", `It was silent for about ${Math.max(1, Math.round((Date.now() - row.down_at + this.downAfter) / 60_000))} minutes.`);
+    if (!row) return;
+    const now = Date.now(), status = cleanStatus(msg), before = row.status ? (JSON.parse(row.status) as Status) : null;
+    this.sql.exec("UPDATE agents SET last_seen = ?, status = ? WHERE id = ?", now, JSON.stringify(status), row.id);
+    this.keepMetrics(row.id, now, status);
+    // The same machine, but its uptime went down. A pod that moved to another node has another name.
+    if (before?.uptime_s && status.uptime_s !== null && status.uptime_s < before.uptime_s && status.hostname === before.hostname) {
+      this.alert("restart", row, "The machine restarted", `It had been up for ${days(before.uptime_s)}.`);
     }
+    if (isOld(status.version) && row.told_version !== LATEST) {
+      this.sql.exec("UPDATE agents SET told_version = ? WHERE id = ?", LATEST, row.id);
+      this.alert("outdated", row, "The agent is out of date", `It runs ${status.version}. The newest is ${LATEST}. Its page shows how to update.`);
+    }
+    if (row.down_at) {
+      this.sql.exec("UPDATE agents SET down_at = NULL WHERE id = ?", row.id);
+      // Nobody was told that it went silent, so nobody needs to hear that it is back.
+      const quiet = this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND kind = 'offline')", row.id).rowsWritten > 0;
+      this.alert("online", row, "Reporting again", `It was silent for about ${Math.max(1, Math.round((Date.now() - row.down_at + this.downAfter) / 60_000))} minutes.`, { quiet });
+    }
+  }
+
+  /** Writes only a new 10 minutes or a new peak, so a steady machine costs few writes. */
+  private keepMetrics(id: string, now: number, s: Status): void {
+    const share = (used: number | null, total: number | null) => (used !== null && total ? Math.min(100, Math.round((1000 * used) / total) / 10) : null);
+    const load = s.load1 === null ? null : Math.round((100 * s.load1) / (s.cpus || 1)) / 100;
+    this.sql.exec(
+      `INSERT INTO metrics VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET
+         mem = MAX(COALESCE(mem, excluded.mem), excluded.mem), disk = MAX(COALESCE(disk, excluded.disk), excluded.disk), load = MAX(COALESCE(load, excluded.load), excluded.load)
+       WHERE excluded.mem > mem OR excluded.disk > disk OR excluded.load > load`,
+      id, now - (now % BUCKET_MS), share(s.mem_used, s.mem_total), share(s.disk_used, s.disk_total), load);
   }
 
   private async authenticate(ws: WebSocket, state: Socket, msg: Record<string, unknown>): Promise<void> {
@@ -516,7 +616,7 @@ export class Hub extends DurableObject<Env> {
     const now = Date.now();
     const agent = this.approved(agentId);
     if (!agent) return;
-    const wait = assignmentOf(agent).model ? EXPLAIN_WAIT_MS : 0;
+    const wait = readAssignment(agent.assignment).model ? EXPLAIN_WAIT_MS : 0;
     type Row = { id: number; key: string; title: string; dismissed_at: number | null; detail: string; explanation: string; count: number };
     const open = new Map(
       this.sql.exec<Row>("SELECT id, key, title, dismissed_at, detail, explanation, count FROM issues WHERE agent_id = ? AND resolved_at IS NULL", agentId)
@@ -543,7 +643,7 @@ export class Hub extends DurableObject<Env> {
       this.sql.exec("UPDATE issues SET resolved_at = ? WHERE id = ?", now, over.id);
       // Gone before anyone was told: then nobody needs to hear that it is over either.
       const unsent = this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND issue_id = ?)", agentId, over.id).rowsWritten;
-      if (!unsent && over.dismissed_at === null) this.alert("resolved", agent, over.title, "This is over.");
+      if (over.dismissed_at === null) this.alert("resolved", agent, over.title, "This is over.", { quiet: unsent > 0 });
     }
   }
 
@@ -567,7 +667,7 @@ export class Hub extends DurableObject<Env> {
     if (this.sql.exec("SELECT 1 FROM calls WHERE agent_id = ? AND nonce = ?", row.id, req.nonce).toArray().length) {
       return refuse(401, "repeated request");
     }
-    const { model, daily_budget_usd } = assignmentOf(row);
+    const { model, daily_budget_usd } = readAssignment(row.assignment);
     if (!model) return refuse(403, "no model assigned");
     const { spent } = this.sql.exec<{ spent: number }>(
       "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM calls WHERE agent_id = ? AND at >= ?", row.id, startOfDay(now)).one();
@@ -595,10 +695,11 @@ export class Hub extends DurableObject<Env> {
   // ---- Shared ----
 
   private config(row: AgentRow): string {
-    const { job, options, model } = assignmentOf(row);
+    const { jobs, model } = readAssignment(row.assignment);
+    const { job, options } = jobs[0] ?? { job: "none", options: {} }; // v0.1.0 agents know only one job
     const secrets = this.sql
       .exec<{ name: string; sealed: string }>("SELECT name, sealed FROM secrets WHERE agent_id = ? ORDER BY name", row.id).toArray();
-    return JSON.stringify({ v: 1, type: "config", version: row.assignment_version, job, options, model: model ?? "", secrets });
+    return JSON.stringify({ v: 1, type: "config", version: row.assignment_version, jobs, job, options, model: model ?? "", secrets });
   }
 
   private pushConfig(id: string): void {
@@ -648,6 +749,10 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec("DELETE FROM alerts WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM calls WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM issues WHERE resolved_at < ?", now - 90 * DAY_MS);
+    // One agent at a time, because that way the index finds the old rows without reading the rest.
+    for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM agents WHERE revoked_at IS NULL").toArray()) {
+      this.sql.exec("DELETE FROM metrics WHERE agent_id = ? AND at < ?", id, now - HISTORY_MS);
+    }
     this.sql.exec(
       "DELETE FROM events WHERE action IN ('agent.connected', 'agent.disconnected') AND at < ?",
       now - 30 * DAY_MS,
@@ -682,8 +787,14 @@ export class Hub extends DurableObject<Env> {
 
 // ---- Helpers ----
 
-function assignmentOf(row: AgentRow): Assignment {
-  return row.assignment ? (JSON.parse(row.assignment) as Assignment) : EMPTY;
+function days(seconds: number): string {
+  const [n, unit] = seconds >= 172_800 ? [seconds / 86_400, "days"] : seconds >= 7200 ? [seconds / 3600, "hours"] : [Math.max(1, seconds / 60), "minutes"];
+  return `about ${Math.floor(n as number)} ${unit}`;
+}
+
+function showCheck(row: CheckRow) {
+  const state = row.done_at === null ? (Date.now() - row.at > CHECK_WAIT_MS ? "no answer" : "waiting") : row.ok ? "done" : "failed";
+  return { id: row.id, what: row.what, actor: row.actor, at: row.at, state, output: row.output };
 }
 
 function cleanKinds(kinds: string[]): Kind[] {
@@ -697,7 +808,7 @@ function startOfDay(now: number): number {
 
 /** Keeps only known fields with sane values. An agent's report is never trusted as is. */
 function cleanStatus(msg: Record<string, unknown>) {
-  const text = (k: string) => (typeof msg[k] === "string" ? (msg[k] as string).slice(0, 100) : null);
+  const text = (k: string, max = 100) => (typeof msg[k] === "string" ? (msg[k] as string).slice(0, max) : null);
   const num = (k: string) => {
     const n = msg[k];
     return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
@@ -707,7 +818,9 @@ function cleanStatus(msg: Record<string, unknown>) {
     os: text("os"),
     arch: text("arch"),
     version: text("version"),
-    job: text("job"),
+    job: text("job", 600),
+    checks: (Array.isArray(msg.checks) ? msg.checks : [])
+      .filter((c): c is string => typeof c === "string" && /^[a-z]{1,20}(:[^\s\0]{1,120})?$/.test(c)).slice(0, 60),
     config_version: num("config_version"),
     cpus: num("cpus"),
     uptime_s: num("uptime_s"),
