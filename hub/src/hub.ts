@@ -3,6 +3,7 @@ import type { Env } from "./auth";
 import { EMPTY, type Assignment } from "./assignment";
 import { b64url, fingerprint, isKey, sha256, verify } from "./crypto";
 import { cost, MAX_OUTPUT_TOKENS } from "./models";
+import { KINDS, send, type Channel, type Kind, type Message } from "./notify";
 
 const CODE_TTL_MS = 15 * 60_000;
 const PENDING_TTL_MS = 24 * 3_600_000;
@@ -11,6 +12,12 @@ const MAX_ISSUES = 20;
 const MAX_SECRETS = 10;
 const AUTH_TIMEOUT_MS = 10_000;
 const STALE_AFTER_MS = 150_000; // two and a half heartbeats
+const DOWN_AFTER_MS = 180_000;
+const SWEEP_MS = 300_000;
+const EXPLAIN_WAIT_MS = 45_000; // time for the AI explanation to arrive before an issue is sent
+const ALERTS_PER_HOUR = 30; // sent per agent; more are only kept on the page
+const SEND_TRIES = 6;
+const MAX_CHANNELS = 10;
 const DAY_MS = 86_400_000;
 const MAX_MESSAGE = 65_536;
 
@@ -34,14 +41,22 @@ type AgentRow = {
   approved_at: number | null;
   assignment: string | null;
   assignment_version: number;
+  down_at: number | null;
+};
+
+type ChannelRow = {
+  id: number; type: Channel["type"]; config: string; hint: string; kinds: string; agents: string; page: string;
+  last_error: string | null; last_ok_at: number | null;
 };
 
 export class Hub extends DurableObject<Env> {
   private sql: SqlStorage;
+  private downAfter: number;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.downAfter = (env.DEV_ADMIN === "1" && Number(env.TEST_DOWN_AFTER_MS)) || DOWN_AFTER_MS;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL UNIQUE,
@@ -66,6 +81,18 @@ export class Hub extends DurableObject<Env> {
         input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, UNIQUE (agent_id, nonce));
       CREATE INDEX IF NOT EXISTS calls_day ON calls (agent_id, at);
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
+        agent_id TEXT NOT NULL, agent_name TEXT NOT NULL, issue_id INTEGER, title TEXT NOT NULL, detail TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS alerts_agent ON alerts (agent_id, id);
+      CREATE TABLE IF NOT EXISTS channels (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, config TEXT NOT NULL, hint TEXT NOT NULL,
+        kinds TEXT NOT NULL, agents TEXT NOT NULL, page TEXT NOT NULL, last_error TEXT, last_ok_at INTEGER);
+      CREATE TABLE IF NOT EXISTS deliveries (
+        alert_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, tries INTEGER NOT NULL, next_at INTEGER NOT NULL,
+        PRIMARY KEY (alert_id, channel_id));
+    `);
     // Agents table from the first version. Its agents become pending and must enroll again.
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(agents)").toArray().map((c) => c.name);
     if (!columns.includes("box_key")) {
@@ -76,6 +103,7 @@ export class Hub extends DurableObject<Env> {
         ALTER TABLE agents ADD COLUMN assignment_version INTEGER NOT NULL DEFAULT 0;
       `);
     }
+    if (!columns.includes("down_at")) this.sql.exec("ALTER TABLE agents ADD COLUMN down_at INTEGER");
   }
 
   // ---- Admin ----
@@ -107,6 +135,7 @@ export class Hub extends DurableObject<Env> {
     const changed = this.sql.exec(
       "UPDATE agents SET approved_at = ? WHERE id = ? AND approved_at IS NULL AND revoked_at IS NULL", Date.now(), id);
     if (changed.rowsWritten) this.log(actor, "agent.approved", row.name);
+    await this.schedule(Date.now() + SWEEP_MS);
     return null;
   }
 
@@ -127,6 +156,11 @@ export class Hub extends DurableObject<Env> {
   async assign(id: string, assignment: Assignment, actor: string): Promise<string | null> {
     const row = this.approved(id);
     if (!row) return "Approve the agent first.";
+    const old = assignmentOf(row);
+    if (old.job !== assignment.job || JSON.stringify(old.options) !== JSON.stringify(assignment.options)) {
+      // The agent starts over with a new job, so nothing was really resolved and nobody needs to hear about it.
+      this.sql.exec("UPDATE issues SET resolved_at = ? WHERE agent_id = ? AND resolved_at IS NULL", Date.now(), id);
+    }
     this.sql.exec("UPDATE agents SET assignment = ? WHERE id = ?", JSON.stringify(assignment), id);
     this.log(actor, "agent.assigned", row.name);
     this.pushConfig(id);
@@ -164,6 +198,121 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec("UPDATE issues SET dismissed_at = ? WHERE id = ?", Date.now(), id);
     this.log(actor, "issue.dismissed", row.name);
     return null;
+  }
+
+  // ---- Notifications ----
+
+  async addChannel(channel: Channel, hint: string, kinds: string[], agents: string[], page: string, actor: string) {
+    const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM channels").one();
+    if (n >= MAX_CHANNELS) return { ok: false as const, error: `${MAX_CHANNELS} channels at most.` };
+    const { id } = this.sql.exec<{ id: number }>(
+      "INSERT INTO channels (type, config, hint, kinds, agents, page) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+      channel.type, JSON.stringify(channel.config), hint, JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), page).one();
+    this.log(actor, "channel.added", channel.type);
+    return { ok: true as const, id };
+  }
+
+  async filterChannel(id: number, kinds: string[], agents: string[], actor: string): Promise<string | null> {
+    const row = this.channel(id);
+    if (!row) return "No such channel.";
+    this.sql.exec("UPDATE channels SET kinds = ?, agents = ? WHERE id = ?", JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), id);
+    this.log(actor, "channel.changed", row.type);
+    return null;
+  }
+
+  async deleteChannel(id: number, actor: string): Promise<string | null> {
+    const row = this.channel(id);
+    if (!row) return "No such channel.";
+    this.sql.exec("DELETE FROM channels WHERE id = ?", id);
+    this.sql.exec("DELETE FROM deliveries WHERE channel_id = ?", id);
+    this.log(actor, "channel.deleted", row.type);
+    return null;
+  }
+
+  async testChannel(id: number): Promise<string | null> {
+    const row = this.channel(id);
+    if (!row) return "No such channel.";
+    return this.sendTo(row, {
+      kind: "test", agent: "", title: "Libero can reach you here", detail: "This is a test.", explanation: "", at: Date.now(), url: row.page,
+    });
+  }
+
+  private channel(id: number): ChannelRow | undefined {
+    return this.sql.exec<ChannelRow>("SELECT * FROM channels WHERE id = ?", id).toArray()[0];
+  }
+
+  private async sendTo(row: ChannelRow, message: Message): Promise<string | null> {
+    const error = await send(this.env, { type: row.type, config: JSON.parse(row.config) }, message);
+    if (error) this.sql.exec("UPDATE channels SET last_error = ? WHERE id = ?", error, row.id);
+    else this.sql.exec("UPDATE channels SET last_error = NULL, last_ok_at = ? WHERE id = ?", Date.now(), row.id);
+    return error;
+  }
+
+  /** Keeps an alert for the page, and queues it for each channel that wants it. */
+  private alert(kind: Kind, agent: { id: string; name: string }, title: string, detail = "", more: { issue?: number; wait?: number } = {}): void {
+    const now = Date.now();
+    const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alerts WHERE agent_id = ? AND at > ?", agent.id, now - 3_600_000).one();
+    if (n >= ALERTS_PER_HOUR * 5) return; // an agent gone wild must not fill the database
+    const { id } = this.sql.exec<{ id: number }>(
+      "INSERT INTO alerts (at, kind, agent_id, agent_name, issue_id, title, detail) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+      now, kind, agent.id, agent.name, more.issue ?? null, title, detail).one();
+    if (n >= ALERTS_PER_HOUR) return;
+    const at = now + (more.wait ?? 0);
+    let queued = false;
+    for (const c of this.sql.exec<ChannelRow>("SELECT * FROM channels").toArray()) {
+      const agents = JSON.parse(c.agents) as string[];
+      if (!(JSON.parse(c.kinds) as string[]).includes(kind) || (agents.length && !agents.includes(agent.id))) continue;
+      this.sql.exec("INSERT INTO deliveries VALUES (?, ?, 0, ?)", id, c.id, at);
+      queued = true;
+    }
+    if (queued) this.ctx.waitUntil(this.schedule(at));
+  }
+
+  private async deliver(): Promise<void> {
+    type Due = { alert_id: number; channel_id: number; tries: number };
+    for (const d of this.sql.exec<Due>("SELECT * FROM deliveries WHERE next_at <= ? ORDER BY alert_id LIMIT 20", Date.now()).toArray()) {
+      const channel = this.channel(d.channel_id);
+      const a = this.sql.exec<{ at: number; kind: Kind; agent_id: string; agent_name: string; title: string; detail: string; explanation: string | null }>(
+        "SELECT a.*, i.explanation FROM alerts a LEFT JOIN issues i ON i.id = a.issue_id WHERE a.id = ?", d.alert_id).toArray()[0];
+      const drop = () => this.sql.exec("DELETE FROM deliveries WHERE alert_id = ? AND channel_id = ?", d.alert_id, d.channel_id);
+      if (!channel || !a) {
+        drop();
+        continue;
+      }
+      // Booked before sending: 1, 4, 9 and more minutes later, in case this try gets lost.
+      this.sql.exec("UPDATE deliveries SET tries = tries + 1, next_at = ? WHERE alert_id = ? AND channel_id = ?",
+        Date.now() + (d.tries + 1) ** 2 * 60_000, d.alert_id, d.channel_id);
+      const error = await this.sendTo(channel, {
+        kind: a.kind, agent: a.agent_name, title: a.title, detail: a.detail, explanation: a.explanation ?? "", at: a.at,
+        url: `${channel.page}/#/${a.kind === "approval" ? "" : `agent/${a.agent_id}`}`,
+      });
+      if (!error || d.tries + 1 >= SEND_TRIES) drop();
+    }
+  }
+
+  /** Notices agents that went silent, also when their network died without closing the socket. */
+  private findSilent(now: number): void {
+    const rows = this.sql.exec<AgentRow>(
+      "SELECT * FROM agents WHERE approved_at IS NOT NULL AND revoked_at IS NULL AND down_at IS NULL AND last_seen < ?", now - this.downAfter).toArray();
+    for (const row of rows) {
+      this.sql.exec("UPDATE agents SET down_at = ? WHERE id = ?", now, row.id);
+      this.alert("offline", row, "Stopped reporting", "Nothing was heard for 3 minutes or more. The machine, its network or the agent is down.");
+    }
+  }
+
+  /** Everything the hub does later runs from one alarm. */
+  private async schedule(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  // ---- State for the page ----
+
+  /** One agent's past, for its own page. */
+  async history(id: string) {
+    const issues = this.sql.exec<{ id: number; title: string; detail: string; explanation: string; count: number; opened_at: number; resolved_at: number | null; dismissed_at: number | null }>(
+      "SELECT id, title, detail, explanation, count, opened_at, resolved_at, dismissed_at FROM issues WHERE agent_id = ? AND (resolved_at IS NOT NULL OR dismissed_at IS NOT NULL) ORDER BY id DESC LIMIT 30", id).toArray();
+    return { issues };
   }
 
   async state() {
@@ -204,8 +353,8 @@ export class Hub extends DurableObject<Env> {
       .exec<{ name: string; expires_at: number }>("SELECT name, expires_at FROM enrollments ORDER BY expires_at")
       .toArray();
     const issues = this.sql
-      .exec<{ id: number; agent_name: string; title: string; detail: string; explanation: string; count: number; opened_at: number; last_at: number }>(
-        `SELECT i.id, a.name AS agent_name, i.title, i.detail, i.explanation, i.count, i.opened_at, i.last_at
+      .exec<{ id: number; agent_id: string; agent_name: string; title: string; detail: string; explanation: string; count: number; opened_at: number; last_at: number }>(
+        `SELECT i.id, i.agent_id, a.name AS agent_name, i.title, i.detail, i.explanation, i.count, i.opened_at, i.last_at
          FROM issues i JOIN agents a ON a.id = i.agent_id
          WHERE i.resolved_at IS NULL AND i.dismissed_at IS NULL ORDER BY i.id DESC LIMIT 100`)
       .toArray();
@@ -213,7 +362,16 @@ export class Hub extends DurableObject<Env> {
       .exec<{ at: number; actor: string; action: string; agent_name: string }>(
         "SELECT at, actor, action, agent_name FROM events ORDER BY id DESC LIMIT 50")
       .toArray();
-    return { now, agents, enrolling, issues, events };
+    const alerts = this.sql
+      .exec<{ id: number; at: number; kind: Kind; agent_id: string; agent_name: string; title: string; detail: string }>(
+        "SELECT id, at, kind, agent_id, agent_name, title, detail FROM alerts ORDER BY id DESC LIMIT 200")
+      .toArray();
+    // The stored address or token of a channel never leaves the hub, only the hint does.
+    const channels = this.sql.exec<ChannelRow>("SELECT * FROM channels ORDER BY id").toArray().map((c) => ({
+      id: c.id, type: c.type, hint: c.hint, kinds: JSON.parse(c.kinds) as string[], agents: JSON.parse(c.agents) as string[],
+      last_error: c.last_error, last_ok_at: c.last_ok_at,
+    }));
+    return { now, agents, enrolling, issues, events, alerts, channels };
   }
 
   // ---- Agent ----
@@ -242,6 +400,7 @@ export class Hub extends DurableObject<Env> {
       Date.now(),
     );
     this.log(row.name, "agent.enrolled", row.name);
+    this.alert("approval", { id, name: row.name }, "Waiting for your approval", "Compare its fingerprint on the page before you approve it.");
     return { ok: true as const, agent_id: id, name: row.name };
   }
 
@@ -268,9 +427,7 @@ export class Hub extends DurableObject<Env> {
     };
     server.serializeAttachment(state);
     server.send(JSON.stringify({ v: 1, type: "challenge", nonce }));
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + AUTH_TIMEOUT_MS);
-    }
+    await this.schedule(Date.now() + AUTH_TIMEOUT_MS);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -287,6 +444,11 @@ export class Hub extends DurableObject<Env> {
       JSON.stringify(cleanStatus(msg)),
       state.agentId,
     );
+    const row = this.approved(state.agentId);
+    if (row?.down_at) {
+      this.sql.exec("UPDATE agents SET down_at = NULL WHERE id = ?", row.id);
+      this.alert("online", row, "Reporting again", `It was silent for about ${Math.max(1, Math.round((Date.now() - row.down_at + this.downAfter) / 60_000))} minutes.`);
+    }
   }
 
   private async authenticate(ws: WebSocket, state: Socket, msg: Record<string, unknown>): Promise<void> {
@@ -323,9 +485,12 @@ export class Hub extends DurableObject<Env> {
   private saveIssues(ws: WebSocket, agentId: string, value: unknown): void {
     if (!Array.isArray(value) || value.length > MAX_ISSUES) return close(ws, CLOSE_BAD_MESSAGE, "bad issues");
     const now = Date.now();
-    type Row = { id: number; key: string; detail: string; explanation: string; count: number };
+    const agent = this.approved(agentId);
+    if (!agent) return;
+    const wait = assignmentOf(agent).model ? EXPLAIN_WAIT_MS : 0;
+    type Row = { id: number; key: string; title: string; dismissed_at: number | null; detail: string; explanation: string; count: number };
     const open = new Map(
-      this.sql.exec<Row>("SELECT id, key, detail, explanation, count FROM issues WHERE agent_id = ? AND resolved_at IS NULL", agentId)
+      this.sql.exec<Row>("SELECT id, key, title, dismissed_at, detail, explanation, count FROM issues WHERE agent_id = ? AND resolved_at IS NULL", agentId)
         .toArray().map((r) => [r.key, r]));
     for (const item of value) {
       const text = (k: string, max: number) => (typeof item?.[k] === "string" ? (item[k] as string).slice(0, max) : "");
@@ -336,15 +501,21 @@ export class Hub extends DurableObject<Env> {
       const old = open.get(key);
       open.delete(key);
       if (!old) {
-        this.sql.exec(
-          "INSERT INTO issues (agent_id, key, title, detail, explanation, count, opened_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          agentId, key, title, detail, explanation, count, now, now);
+        const { id } = this.sql.exec<{ id: number }>(
+          "INSERT INTO issues (agent_id, key, title, detail, explanation, count, opened_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+          agentId, key, title, detail, explanation, count, now, now).one();
+        this.alert("issue", agent, title, detail, { issue: id, wait: explanation ? 0 : wait });
       } else if (old.detail !== detail || old.explanation !== explanation || old.count !== count) {
         this.sql.exec("UPDATE issues SET detail = ?, explanation = ?, last_at = CASE WHEN count = ? THEN last_at ELSE ? END, count = ? WHERE id = ?",
           detail, explanation, count, now, count, old.id);
       }
     }
-    for (const over of open.values()) this.sql.exec("UPDATE issues SET resolved_at = ? WHERE id = ?", now, over.id);
+    for (const over of open.values()) {
+      this.sql.exec("UPDATE issues SET resolved_at = ? WHERE id = ?", now, over.id);
+      // Gone before anyone was told: then nobody needs to hear that it is over either.
+      const unsent = this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND issue_id = ?)", agentId, over.id).rowsWritten;
+      if (!unsent && over.dismissed_at === null) this.alert("resolved", agent, over.title, "This is over.");
+    }
   }
 
   // ---- Model calls ----
@@ -373,7 +544,11 @@ export class Hub extends DurableObject<Env> {
       "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM calls WHERE agent_id = ? AND at >= ?", row.id, startOfDay(now)).one();
     // A token is at least one byte of text, so the size in bytes is a safe upper limit.
     const most = cost(model, req.bodyBytes + 100, MAX_OUTPUT_TOKENS);
-    if (spent + most > daily_budget_usd) return refuse(402, "not enough credit left today");
+    if (spent + most > daily_budget_usd) {
+      const told = this.sql.exec("SELECT 1 FROM alerts WHERE agent_id = ? AND kind = 'credit' AND at >= ? LIMIT 1", row.id, startOfDay(now)).toArray();
+      if (!told.length) this.alert("credit", row, "Used up its AI credit for today", `The limit is $${daily_budget_usd}. It renews at midnight UTC. Watching goes on.`);
+      return refuse(402, "not enough credit left today");
+    }
     const { id } = this.sql.exec<{ id: number }>(
       "INSERT INTO calls (agent_id, nonce, at, model, cost_usd) VALUES (?, ?, ?, ?, ?) RETURNING id",
       row.id, req.nonce, now, model, most).one();
@@ -413,14 +588,17 @@ export class Hub extends DurableObject<Env> {
     if (!state?.authed) return;
     ws.serializeAttachment({ ...state, authed: false });
     const row = this.agent(state.agentId);
-    if (row && row.revoked_at === null) this.log(row.name, "agent.disconnected", row.name);
+    if (row && row.revoked_at === null) {
+      this.log(row.name, "agent.disconnected", row.name);
+      await this.schedule(Date.now() + this.downAfter + 5000);
+    }
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
     await this.webSocketClose(ws);
   }
 
-  /** Drops sockets that never proved who they are, and tidies old rows. */
+  /** Drops sockets that never proved who they are, sends alerts, looks for silent agents and tidies old rows. */
   async alarm(): Promise<void> {
     const now = Date.now();
     let next = Infinity;
@@ -430,14 +608,22 @@ export class Hub extends DurableObject<Env> {
       if (!state || now - state.openedAt >= AUTH_TIMEOUT_MS) close(ws, CLOSE_UNAUTHENTICATED, "too slow");
       else next = Math.min(next, state.openedAt + AUTH_TIMEOUT_MS);
     }
+    this.findSilent(now);
+    await this.deliver();
+    const queue = this.sql.exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM deliveries").one();
+    if (queue.at !== null) next = Math.min(next, Math.max(queue.at, Date.now() + 1000));
+    if (this.sql.exec("SELECT 1 FROM agents WHERE approved_at IS NOT NULL AND revoked_at IS NULL LIMIT 1").toArray().length) {
+      next = Math.min(next, now + SWEEP_MS);
+    }
     this.tidy(now);
+    this.sql.exec("DELETE FROM alerts WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM calls WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM issues WHERE resolved_at < ?", now - 90 * DAY_MS);
     this.sql.exec(
       "DELETE FROM events WHERE action IN ('agent.connected', 'agent.disconnected') AND at < ?",
       now - 30 * DAY_MS,
     );
-    if (next < Infinity) await this.ctx.storage.setAlarm(next);
+    if (next < Infinity) await this.schedule(next);
   }
 
   private agent(id: string): AgentRow | undefined {
@@ -469,6 +655,10 @@ export class Hub extends DurableObject<Env> {
 
 function assignmentOf(row: AgentRow): Assignment {
   return row.assignment ? (JSON.parse(row.assignment) as Assignment) : EMPTY;
+}
+
+function cleanKinds(kinds: string[]): Kind[] {
+  return KINDS.filter((k) => kinds.includes(k));
 }
 
 /** Credit renews at midnight UTC. */

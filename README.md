@@ -30,7 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh
 **3. Approve it** on the page if the fingerprints match, and give it a job: system monitor, log watcher, Docker
 watcher or Kubernetes watcher. Windows has only the system monitor for now.
 
-These agents only watch and report. They change nothing.
+These agents only watch and report. They change nothing. You see alerts on the page, and can also get them by Slack,
+Telegram, email or webhook.
 
 **More:** [hub and agents](docs/hub.md) (security, policy files, GitHub deployment, development) ·
 [ops-agent](docs/ops-agent.md), a separate Telegram and Slack agent in this repo that runs commands you approve

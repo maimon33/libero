@@ -2,6 +2,7 @@ import { requireAdmin, type Env } from "./auth";
 import { parseAssignment } from "./assignment";
 import { modelCall } from "./gateway";
 import { MODELS } from "./models";
+import { parseChannel } from "./notify";
 import page from "./page.html";
 
 export { Hub } from "./hub";
@@ -36,6 +37,8 @@ export default {
     if (request.method === "GET") {
       if (url.pathname === "/") return html();
       if (url.pathname === "/api/state") return json({ admin, models: Object.keys(MODELS), ...(await hub.state()) });
+      const detail = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
+      if (detail) return json(await hub.history(detail[1]!));
       return json({ error: "not found" }, 404);
     }
 
@@ -57,6 +60,18 @@ export default {
       const issue = url.pathname.match(/^\/api\/issues\/(\d{1,15})\/dismiss$/);
       if (issue) return done(await hub.dismissIssue(Number(issue[1]), admin));
 
+      if (url.pathname === "/api/channels") {
+        const parsed = parseChannel(body, env.DEV_ADMIN === "1");
+        if (typeof parsed === "string") return json({ error: parsed }, 400);
+        const result = await hub.addChannel(parsed.channel, parsed.hint, list(body.kinds), list(body.agents), url.origin, admin);
+        // The webhook's signing secret is shown this once.
+        return result.ok ? json({ ok: true, id: result.id, secret: parsed.channel.config.secret }, 201) : json({ error: result.error }, 409);
+      }
+      const [, channel, step] = url.pathname.match(/^\/api\/channels\/(\d{1,15})\/(filter|test|delete)$/) ?? [];
+      if (channel && step === "filter") return done(await hub.filterChannel(Number(channel), list(body.kinds), list(body.agents), admin));
+      if (channel && step === "test") return done(await hub.testChannel(Number(channel)));
+      if (channel && step === "delete") return done(await hub.deleteChannel(Number(channel), admin));
+
       const [, id, action] = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/([a-z-]+)$/) ?? [];
       if (id && action === "approve") return done(await hub.approve(id, str(body.fingerprint), admin));
       if (id && action === "revoke") return done(await hub.revoke(id, admin));
@@ -74,6 +89,10 @@ export default {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function list(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").slice(0, 200) : [];
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {

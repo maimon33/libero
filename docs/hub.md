@@ -8,8 +8,7 @@ chat-driven [ops-agent](ops-agent.md) in `app/` is separate, and the two aren't 
 - `deploy/`: the systemd service and install script.
 
 **Works now:** enrolling with fingerprint approval, jobs (system monitor, log watcher, Docker watcher,
-Kubernetes watcher), issues,
-AI explanations with a daily credit for each agent, sealed secrets, and token, spend and latency counts.
+Kubernetes watcher), issues, alerts by Slack, Telegram, email or webhook, a page for each agent, AI explanations with a daily credit for each agent, sealed secrets, and token, spend and latency counts.
 **Not built yet:** running commands, schedules, chat. Agents watch and report. They change nothing.
 
 ## Try it locally
@@ -126,6 +125,30 @@ pull an image, can't start or can't be scheduled, and for nodes in trouble. Copi
   can act as the agent, so limit who can read Secrets in the `libero` namespace.
 - To update, run the installer again and leave the code empty. To remove it, run `kubectl delete namespace libero`
   and `kubectl delete clusterrole,clusterrolebinding liberod`, then revoke it on the page.
+
+## Notifications
+
+The hub raises an alert when there is a new issue, an issue is over, an agent goes silent for 3 minutes or comes back,
+a new agent waits for approval, or an agent has used up its AI credit. Alerts are always on the **Alerts** page, where
+you can filter them by agent and type. Under **Settings** you can also send them somewhere. Each channel can be limited
+to some agents and some types.
+
+| Channel | You need |
+|---|---|
+| Slack | an app with an incoming webhook |
+| Telegram | a bot from @BotFather, and the chat's number |
+| Email | Cloudflare Email Service: add the sender's domain and verify the receiving address. That is free. |
+| Webhook | an https address |
+
+- With an AI model, a new issue waits up to 45 seconds so that the explanation can go with it. If the issue is over by
+  then, nothing is sent.
+- A failed message is tried 6 times over about an hour. The page shows the last error.
+- At most 30 alerts an hour are sent for one agent. More are only kept on the page.
+- The hub has to use a channel's address or token, so unlike agent secrets it can read them. It never shows them again.
+
+A webhook gets JSON with `kind`, `agent`, `title`, `detail`, `explanation`, `at` and `url`. To check that it came from
+your hub, compute HMAC-SHA256 over `<X-Libero-Time>.<body>` with the secret you got when you added it, and compare
+that with `X-Libero-Signature`. Refuse old times.
 
 ### What the machine allows
 

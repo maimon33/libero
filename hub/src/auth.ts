@@ -8,6 +8,12 @@ export interface Env {
   DEV_ADMIN?: string;
   /** Worker secret: npx wrangler secret put ANTHROPIC_API_KEY */
   ANTHROPIC_API_KEY?: string;
+  /** Cloudflare Email Service. */
+  EMAIL?: SendEmail;
+  /** For tests. */
+  TEST_NOTIFY_URL?: string;
+  /** For tests. */
+  TEST_DOWN_AFTER_MS?: string;
   /** For tests. */
   ANTHROPIC_BASE_URL?: string;
 }
