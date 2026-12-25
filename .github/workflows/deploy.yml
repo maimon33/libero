@@ -1,0 +1,161 @@
+name: Test and deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that go.sum is committed
+        run: test -f agent/go.sum || { echo "::error::Run 'cd agent && go mod tidy' and commit agent/go.sum"; exit 1; }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Check go.sum against Go's public checksum log
+        run: |
+          cp -R agent "$RUNNER_TEMP/fresh"
+          cd "$RUNNER_TEMP/fresh"
+          rm go.sum
+          GOFLAGS=-mod=mod go mod tidy
+          diff go.sum "$GITHUB_WORKSPACE/agent/go.sum"
+          diff go.mod "$GITHUB_WORKSPACE/agent/go.mod"
+      - name: Scripts
+        run: shellcheck install.sh install-k8s.sh setup-hub.sh deploy/*.sh
+      - name: Agent
+        working-directory: agent
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Hub, with the real agent
+        working-directory: hub
+        run: |
+          npm ci
+          npm run check
+          npm test
+
+  hub:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://${{ vars.HUB_HOST }}
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    env:
+      HUB_HOST: ${{ vars.HUB_HOST }}
+      ACCESS_ISSUER: ${{ vars.ACCESS_ISSUER }}
+      ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the settings
+        id: settings
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          missing=""
+          for name in HUB_HOST ACCESS_ISSUER ACCESS_AUD CLOUDFLARE_ACCOUNT_ID; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          [ "$HAS_TOKEN" = true ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          if [ "$(wc -w <<< "$missing")" = 5 ]; then
+            echo "::notice::Hub not deployed: the production environment has no settings yet. See docs/hub.md."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          [ -z "$missing" ] || { echo "::error::Not set in the production environment:$missing"; exit 1; }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.settings.outputs.ready
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install
+        if: steps.settings.outputs.ready
+        working-directory: hub
+        run: npm ci
+      - name: Deploy
+        if: steps.settings.outputs.ready
+        working-directory: hub
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          args=(--domain "$HUB_HOST" --var "ACCESS_ISSUER:$ACCESS_ISSUER" --var "ACCESS_AUD:$ACCESS_AUD" --message "$GITHUB_SHA")
+          if [ -n "$ANTHROPIC_API_KEY" ]; then
+            umask 077
+            file="$RUNNER_TEMP/secrets.json"
+            trap 'rm -f "$file"' EXIT
+            jq -n '{ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY}' > "$file"
+            args+=(--secrets-file "$file")
+          fi
+          npx wrangler deploy "${args[@]}"
+      - name: Check that it answers and is locked
+        if: steps.settings.outputs.ready
+        run: ./deploy/check.sh "$HUB_HOST" "$ACCESS_ISSUER"
+
+  agent:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/liberod
+    permissions:
+      contents: write # to publish the release
+      packages: write # to publish the Kubernetes image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the version comes from the tag
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - name: Build
+        run: |
+          ./deploy/build.sh
+          cd dist
+          for arch in amd64 arm64; do
+            tar --owner=0 --group=0 -czf "libero-agent-linux-$arch.tar.gz" "linux-$arch"
+          done
+          sed "s|ghcr.io/maimon33/liberod:latest|$IMAGE:$GITHUB_REF_NAME|" ../deploy/k8s/liberod.yaml > liberod-k8s.yaml
+          grep -q "image: $IMAGE:$GITHUB_REF_NAME" liberod-k8s.yaml
+          sha256sum ./*.tar.gz ./*.yaml | sed 's# \./# #' > SHA256SUMS
+          cat SHA256SUMS
+      - name: Kubernetes image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build --push --platform linux/amd64,linux/arm64 --build-arg "VERSION=$GITHUB_REF_NAME" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$IMAGE:$GITHUB_REF_NAME" --tag "$IMAGE:latest" agent
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/liberod-k8s.yaml dist/SHA256SUMS --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"

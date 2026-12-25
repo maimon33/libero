@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Libero</title>
+<style nonce="__NONCE__">
+:root { color-scheme: light dark;
+  --bg: light-dark(#f5f6f4, #141715); --card: light-dark(#fff, #1c201d); --ink: light-dark(#1a211c, #e6eae6);
+  --dim: light-dark(#5c675f, #9aa59d); --line: light-dark(#dde2dc, #2d342f);
+  --ok: light-dark(#1b7a43, #5fcb8b); --warn: light-dark(#955c00, #eab04d); --bad: light-dark(#b3322a, #f08a80); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 60px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 20px; }
+h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 32px 0 10px; }
+.dim { color: var(--dim); } #who { margin-left: auto; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; } th { font-size: 13px; font-weight: 500; color: var(--dim); }
+td small { display: block; color: var(--dim); font-size: 13px; }
+.online { color: var(--ok); } .late { color: var(--warn); } .offline { color: var(--bad); }
+.empty { padding: 22px 14px; color: var(--dim); }
+form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+input, button, select, textarea { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; background: var(--card); }
+input { width: 240px; max-width: 100%; } button { cursor: pointer; } button:hover { border-color: var(--dim); }
+button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); } button.danger { color: var(--bad); }
+:focus-visible { outline: 2px solid var(--ok); outline-offset: 2px; }
+#code, #panel, #pending > div, #issues > div { padding: 14px; } #code p { margin: 0 0 8px; }
+#pending, #issues { display: grid; gap: 10px; } #pending p, #issues p { margin: 0 0 8px; } #panel { margin-top: 12px; }
+.fp { font: 600 17px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .row > strong { margin-right: auto; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 12px 0; }
+label { display: grid; gap: 4px; font-size: 13px; color: var(--dim); } label > * { font-size: 15px; color: var(--ink); width: 100%; }
+textarea { min-height: 76px; font-family: ui-monospace, monospace; font-size: 13px; resize: vertical; }
+.detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
+#panel h3 { font-size: 15px; margin: 18px 0 6px; } [hidden] { display: none !important; }
+pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+#error { color: var(--bad); margin: 0; } #code { margin-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Libero</h1><span id="summary" class="dim">Loading…</span><span id="who" class="dim"></span></header>
+  <p id="error" role="alert"></p>
+  <section id="pendingbox" hidden><h2>Waiting for your approval</h2><div id="pending"></div></section>
+  <section id="issuebox" hidden><h2>Open issues</h2><div id="issues"></div></section>
+  <h2>Agents</h2>
+  <div class="card"><table id="agents"></table></div>
+  <div id="panel" class="card" hidden></div>
+  <h2>Add an agent</h2>
+  <form id="add"><input id="name" aria-label="Agent name" placeholder="Name, such as web-1" maxlength="63" required autocomplete="off"><button class="primary">Create code</button></form>
+  <div id="code" class="card" hidden></div>
+  <h2>Activity</h2>
+  <div class="card"><table id="events"></table></div>
+</main>
+<script nonce="__NONCE__">
+const $ = (id) => document.getElementById(id);
+// Agent data only ever goes in as text, never as HTML.
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const row = (...cells) => { const tr = el("tr"); tr.append(...cells.map((c) => c instanceof Node ? c : el("td", c))); return tr; };
+const head = (...names) => { const tr = el("tr"); tr.append(...names.map((n) => el("th", n))); return tr; };
+const pct = (a, b) => a == null || !b ? "–" : Math.round(100 * a / b) + "%";
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "revoked", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "issue.dismissed": "dismissed an issue on" };
+const JOBS = { none: "No job", system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher" };
+let confirming = null, last = null;
+const usd = (n) => "$" + (n && n < 0.1 ? n.toFixed(4) : n.toFixed(2));
+const button = (text, act, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = act; return b; };
+/** Runs an action, shows its error if there is one, and refreshes. */
+async function act(path, body) {
+  let ok = true;
+  try { await call(path, body); fail(""); } catch (e) { fail(e.message); ok = false; }
+  await refresh(); return ok;
+}
+
+// ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
+const enc = new TextEncoder();
+const unb64 = (t) => Uint8Array.from(atob(t.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+const b64 = (b) => btoa(String.fromCharCode(...b)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+async function fingerprint(a) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(`libero-fingerprint-v1\n${a.public_key}\n${a.box_key}`)));
+  return [...d.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("").match(/.{4}/g).join("-");
+}
+async function seal(agent, name, text) {
+  const to = unb64(agent.box_key);
+  const once = await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+  const from = new Uint8Array(await crypto.subtle.exportKey("raw", once.publicKey));
+  const shared = await crypto.subtle.deriveBits({ name: "X25519", public: await crypto.subtle.importKey("raw", to, { name: "X25519" }, false, []) }, once.privateKey, 256);
+  const key = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array([...from, ...to]), info: enc.encode(`libero-secret-v1\n${agent.id}\n${name}`) },
+    await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const box = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(text)));
+  return b64(new Uint8Array([...from, ...iv, ...box]));
+}
+
+function ago(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+
+async function call(path, body) {
+  const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+async function refresh() {
+  try { await render(await call("/api/state")); if ($("error").dataset.from === "refresh") fail(""); }
+  catch { fail("Can't reach the hub. If this stays, reload the page to sign in again.", "refresh"); }
+}
+function fail(text, from = "") { $("error").textContent = text; $("error").dataset.from = from; }
+
+async function render(s) {
+  last = s;
+  $("who").textContent = s.admin;
+  const pending = s.agents.filter((a) => a.state === "pending"), active = s.agents.filter((a) => a.state !== "pending");
+  const sum = (f) => active.reduce((n, a) => n + f(a), 0);
+  const online = active.filter((a) => a.state === "online").length;
+  $("summary").textContent = `${online} of ${active.length} online, ${s.issues.length} open issue${s.issues.length === 1 ? "" : "s"}, ${usd(sum((a) => a.today.spent))} and ${sum((a) => a.today.input + a.today.output).toLocaleString()} tokens today`;
+
+  const prints = await Promise.all(pending.map(fingerprint));
+  $("pendingbox").hidden = !pending.length;
+  $("pending").replaceChildren(...pending.map((a, i) => {
+    const card = el("div", null, "card"), line = el("div", null, "row");
+    line.append(button("It matches, approve", () => act(`/api/agents/${a.id}/approve`, { fingerprint: prints[i] }), "primary"),
+      button("Reject", () => act(`/api/agents/${a.id}/revoke`, {}), "danger"));
+    card.append(el("p", `${a.name} enrolled ${ago(s.now - a.created_at)}. Is this the fingerprint shown on that machine?`), el("p", prints[i], "fp"), line);
+    return card;
+  }));
+
+  $("issuebox").hidden = !s.issues.length;
+  $("issues").replaceChildren(...s.issues.map((x) => {
+    const card = el("div", null, "card"), line = el("div", null, "row");
+    line.append(el("strong", `${x.agent_name}: ${x.title}`), el("span", (x.count > 1 ? `${x.count} times, last ` : "") + ago(s.now - x.last_at), "dim"),
+      button("Dismiss", () => act(`/api/issues/${x.id}/dismiss`, {})));
+    card.append(line, el("p", x.detail, "detail"));
+    if (x.explanation) card.append(el("p", "AI: " + x.explanation));
+    return card;
+  }));
+
+  if (!active.length) $("agents").replaceChildren(row(el("td", "No agents yet. Create a code below, then run it on the machine.", "empty")));
+  else $("agents").replaceChildren(head("Agent", "State", "Job", "Credit today", "Tokens", "Latency", "Load", "Memory", "Disk", ""), ...active.map((a) => {
+    const st = a.status || {}, t = a.today, plan = a.assignment;
+    const name = el("td", a.name); name.append(el("small", st.hostname ? `${st.hostname}, ${st.os}/${st.arch}` : "No report yet"));
+    const state = el("td", a.state, a.state === "online" ? "online" : a.state === "offline" ? "offline" : "late");
+    state.append(el("small", a.last_seen ? ago(s.now - a.last_seen) : "never"));
+    const refused = st.job && /refused|can't/.test(st.job);
+    const job = el("td", JOBS[plan.job]);
+    job.append(el("small", refused ? "refused, see Manage" : a.state === "online" && st.config_version !== a.assignment_version ? "sending…" : plan.model || "no AI model", refused ? "late" : ""));
+    const load = st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2);
+    const manage = el("td"); manage.append(button("Manage", () => openPanel(a.id)));
+    return row(name, state, job, plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "–", (t.input + t.output).toLocaleString(),
+      t.latency == null ? "–" : (t.latency / 1000).toFixed(1) + "s", load, pct(st.mem_used, st.mem_total), pct(st.disk_used, st.disk_total), manage);
+  }));
+
+  if (!s.events.length) $("events").replaceChildren(row(el("td", "Nothing yet.", "empty")));
+  else $("events").replaceChildren(...s.events.map((e) => {
+    const verb = ACTIONS[e.action] || e.action;
+    return row(new Date(e.at).toLocaleString(), e.actor === e.agent_name ? `${e.actor} ${verb}` : `${e.actor} ${verb} ${e.agent_name}`);
+  }));
+}
+
+// ---- Manage one agent. Built when opened, so a refresh never wipes what you are typing. ----
+function openPanel(id) {
+  const a = last.agents.find((x) => x.id === id);
+  if (!a) { $("panel").hidden = true; return; }
+  const plan = a.assignment, o = plan.options;
+  const field = (label, input) => { const l = el("label", label); l.append(input); return l; };
+  const input = (value, type = "text") => { const i = el("input"); i.type = type; i.value = value; if (type === "number") { i.step = "any"; i.min = 0; } return i; };
+  const area = (value) => { const t = el("textarea"); t.value = (value || []).join("\n"); t.spellcheck = false; return t; };
+  const pick = (list, value) => { const p = el("select"); for (const [v, text] of list) { const op = el("option", text); op.value = v; p.append(op); } p.value = value; return p; };
+  const lines = (t) => t.value.split("\n").map((x) => x.trim()).filter(Boolean);
+
+  const job = pick(Object.entries(JOBS), plan.job), model = pick([["", "None"], ...last.models.map((m) => [m, m])], plan.model || "");
+  const budget = input(plan.daily_budget_usd || 0.25, "number");
+  const f = { disk: input(o.disk_pct ?? 90, "number"), mem: input(o.mem_pct ?? 90, "number"), load: input(o.load_per_cpu ?? 2, "number"),
+    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces) };
+  const groups = {
+    system: [field("Disk limit, %", f.disk), field("Memory limit, %", f.mem), field("Load limit per CPU", f.load)],
+    logs: [field("Log files, one per line", f.files), field("Services (journal), one per line", f.units), field("Patterns, one per line. Empty: common error words", f.patterns)],
+    docker: [field("Containers, one per line. Empty: all", f.containers)],
+    kubernetes: [field("Namespaces, one per line. Empty: all, and nodes", f.namespaces)] };
+  const collect = { none: () => ({}), system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
+    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }) };
+  const extra = el("div", null, "fields"), main = el("div", null, "fields");
+  main.append(field("Job", job), field("AI model", model), field("Daily credit, USD", budget));
+  job.onchange = () => extra.replaceChildren(...(groups[job.value] || [])); job.onchange();
+
+  const title = el("div", null, "row");
+  title.append(el("strong", a.name), button("Close", () => { $("panel").hidden = true; }));
+  const print = el("p", "", "detail"); fingerprint(a).then((x) => { print.textContent = "Fingerprint " + x; });
+  const says = el("p", `The agent says: ${a.status?.job || "nothing yet"}`, "dim");
+  const save = button("Save", async () => {
+    if (await act(`/api/agents/${id}/assignment`, { job: job.value, options: collect[job.value](), model: model.value || null, daily_budget_usd: budget.valueAsNumber })) $("panel").hidden = true;
+  }, "primary");
+
+  const names = el("p", a.secrets.length ? "" : "None yet.", "dim row");
+  for (const n of a.secrets) names.append(el("code", n), button("Delete", async () => { await act(`/api/agents/${id}/secret-delete`, { name: n }); openPanel(id); }, "danger"));
+  const sName = input(""), sValue = input("", "password"); sName.placeholder = "SLACK_TOKEN"; sValue.autocomplete = "new-password";
+  const add = el("div", null, "fields"); add.append(field("Name", sName), field("Value", sValue));
+  const addBtn = button("Seal and save", async () => {
+    try {
+      if (!sValue.value) throw new Error("Enter a value.");
+      const sealed = await seal(a, sName.value.trim(), sValue.value);
+      if (await act(`/api/agents/${id}/secret`, { name: sName.value.trim(), sealed })) openPanel(id);
+    } catch (e) { fail(e.message || "This browser can't seal secrets."); }
+  });
+  const revoke = button("Revoke this agent", async () => {
+    if (confirming !== id) { confirming = id; revoke.textContent = "Confirm: disconnect it for good"; return; }
+    confirming = null; if (await act(`/api/agents/${id}/revoke`, {})) $("panel").hidden = true;
+  }, "danger");
+  confirming = null;
+  $("panel").replaceChildren(title, says, main, extra, save, el("h3", "Secrets"),
+    el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, add, addBtn,
+    el("h3", "Identity"), print, revoke);
+  $("panel").hidden = false; $("panel").scrollIntoView({ block: "nearest" });
+}
+
+$("add").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const r = await call("/api/enrollments", { name: $("name").value });
+    const cmd = `sudo -u libero liberod enroll --hub ${location.origin}`;
+    const copy = el("button", "Copy code"); copy.type = "button";
+    copy.onclick = async () => { await navigator.clipboard.writeText(r.code); copy.textContent = "Copied"; };
+    $("code").replaceChildren(
+      el("p", `Run this on ${$("name").value}, then paste the code when asked:`), el("pre", cmd), el("pre", r.code),
+      el("p", `Works once, until ${new Date(r.expires_at).toLocaleTimeString()}. It won't be shown again.`, "dim"), copy);
+    $("code").hidden = false; $("name").value = ""; fail("");
+  } catch (e) { fail(e.message); }
+  refresh();
+};
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 10_000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>

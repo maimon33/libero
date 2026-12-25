@@ -37,3 +37,8 @@ build/
 state/
 keys/
 *.zip
+
+# Hub and liberod
+.wrangler/
+.dev.vars
+/agent/liberod

@@ -1,0 +1,87 @@
+# liberod in a cluster: watches pods and nodes, changes nothing. install-k8s.sh applies this.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: libero
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: liberod, namespace: libero }
+---
+# All it can do in the cluster: list pods and nodes. No logs, no secrets, no changes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: liberod }
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: liberod }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: liberod }
+subjects:
+  - { kind: ServiceAccount, name: liberod, namespace: libero }
+---
+# Its own identity, so that it survives a new pod. This one Secret only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: liberod, namespace: libero }
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [liberod-identity]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: liberod, namespace: libero }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: liberod }
+subjects:
+  - { kind: ServiceAccount, name: liberod, namespace: libero }
+---
+# What this agent lets the hub ask for.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: liberod-policy, namespace: libero }
+data:
+  policy.json: |
+    {"jobs": ["kubernetes"], "log_files": [], "log_units": [], "docker": "", "model": true}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: liberod, namespace: libero, labels: { app: liberod } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate } # one identity, one connection
+  selector: { matchLabels: { app: liberod } }
+  template:
+    metadata: { labels: { app: liberod } }
+    spec:
+      serviceAccountName: liberod
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: liberod
+          image: ghcr.io/maimon33/liberod:latest
+          args: [run, --state, /state]
+          env:
+            - { name: LIBERO_HUB, value: "__HUB__" }
+            - { name: LIBERO_K8S_SECRET, value: liberod-identity }
+          volumeMounts:
+            - { name: state, mountPath: /state }
+            - { name: policy, mountPath: /etc/libero, readOnly: true }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - { name: state, emptyDir: {} }
+        - { name: policy, configMap: { name: liberod-policy } }

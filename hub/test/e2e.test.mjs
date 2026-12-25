@@ -1,0 +1,385 @@
+// Runs the real hub (wrangler dev) with the real agent, plus clients that misbehave.
+// Needs Go. Node 22 or later.
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign, webcrypto, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, appendFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { exportJWK, SignJWT } from "jose";
+
+const hubDir = join(import.meta.dirname, "..");
+const tmp = mkdtempSync(join(tmpdir(), "libero-"));
+const liberod = join(tmp, "liberod");
+const DEV = "http://localhost:8791"; // login skipped
+const PROD = "http://localhost:8792"; // login enforced
+const procs = [];
+const VARS = { DEV_ADMIN: "1", ANTHROPIC_API_KEY: "sk-provider", ANTHROPIC_BASE_URL: "http://127.0.0.1:8794" };
+let jwks, accessKey, provider;
+const asked = []; // what the fake model provider received
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, fn, ms = 20_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await Promise.resolve().then(fn).catch(() => null);
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(150);
+  }
+}
+function start(cmd, args, opts = {}) {
+  const p = spawn(cmd, args, { ...opts, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  p.out = "";
+  p.stdout.on("data", (d) => (p.out += d));
+  p.stderr.on("data", (d) => (p.out += d));
+  p.done = new Promise((r) => p.on("exit", (code) => ((p.ended = true), r(code))));
+  procs.push(p);
+  return p;
+}
+function stop(p, signal = "SIGTERM") {
+  if (!p.ended) try { process.kill(-p.pid, signal); } catch {}
+  return p.done;
+}
+function hub(port, vars) {
+  // An empty env file keeps a developer's own .dev.vars out of the test.
+  const env = join(tmp, `${port}.env`);
+  writeFileSync(env, "");
+  return start("npx", ["wrangler", "dev", "--port", String(port), "--inspector-port", "0", "--env-file", env,
+    "--persist-to", join(tmp, `state-${port}`), "--show-interactive-dev-session=false",
+    ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`])], { cwd: hubDir });
+}
+const post = (base, path, body, headers = {}) =>
+  fetch(base + path, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", Origin: base, ...headers } });
+const state = async () => (await fetch(DEV + "/api/state")).json();
+const agentNamed = async (name) => (await state()).agents.find((a) => a.name === name);
+const newCode = async (name) => (await (await post(DEV, "/api/enrollments", { name })).json()).code;
+
+const b64 = (b) => Buffer.from(b).toString("base64url");
+function keypair() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const box = generateKeyPairSync("x25519");
+  return { box: box.publicKey.export({ format: "jwk" }).x, pub: publicKey.export({ format: "jwk" }).x, sign: (t) => b64(sign(null, Buffer.from(t), privateKey)) };
+}
+const enrollBody = (key, code, origin = DEV) => ({ code, public_key: key.pub, box_key: key.box, signature: key.sign(`libero-enroll-v2\n${origin}\n${code}\n${key.pub}\n${key.box}`) });
+const printOf = (pub, box) => createHash("sha256").update(`libero-fingerprint-v1\n${pub}\n${box}`).digest("hex").slice(0, 32).match(/.{4}/g).join("-");
+const act = async (id, action, body = {}) => (await post(DEV, `/api/agents/${id}/${action}`, body)).status;
+const PLAN = { job: "none", options: {}, model: "claude-haiku-5-5", daily_budget_usd: 1 };
+/** The same sealing that the page does. */
+async function seal(agent, name, text) {
+  const c = webcrypto.subtle, to = Buffer.from(agent.box_key, "base64url"), once = await c.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+  const from = Buffer.from(await c.exportKey("raw", once.publicKey));
+  const shared = await c.deriveBits({ name: "X25519", public: await c.importKey("raw", to, { name: "X25519" }, false, []) }, once.privateKey, 256);
+  const key = await c.deriveKey({ name: "HKDF", hash: "SHA-256", salt: Buffer.concat([from, to]), info: Buffer.from(`libero-secret-v1\n${agent.id}\n${name}`) },
+    await c.importKey("raw", shared, "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const iv = randomBytes(12);
+  return b64(Buffer.concat([from, iv, Buffer.from(await c.encrypt({ name: "AES-GCM", iv }, key, Buffer.from(text)))]));
+}
+/** A signed model call. `over` changes parts after signing. */
+function ask(a, over = {}) {
+  const body = JSON.stringify({ system: "s", prompt: over.prompt ?? "p" }), nonce = over.nonce ?? b64(randomBytes(24));
+  const time = String(Math.floor(Date.now() / 1000) + (over.skew ?? 0));
+  const text = `libero-model-v1\n${DEV}\n${a.id}\n${time}\n${nonce}\n${createHash("sha256").update(body).digest("hex")}`;
+  return fetch(DEV + "/agent/model", { method: "POST", body: over.body ?? body, headers: {
+    "Content-Type": "application/json", "X-Libero-Agent": a.id, "X-Libero-Time": time, "X-Libero-Nonce": nonce, "X-Libero-Signature": (over.key ?? a.key).sign(text) } });
+}
+async function enrolled(name, approve = true) {
+  const key = keypair();
+  const res = await post(DEV, "/agent/enroll", enrollBody(key, await newCode(name)));
+  assert.equal(res.status, 200);
+  const { agent_id: id } = await res.json();
+  if (approve) assert.equal(await act(id, "approve", { fingerprint: printOf(key.pub, key.box) }), 200);
+  return { key, id };
+}
+/** A raw agent connection that records messages and its close code. */
+async function dial(id) {
+  const ws = new WebSocket(DEV.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } });
+  const c = { ws, msgs: [], send: (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m)) };
+  ws.onmessage = (e) => c.msgs.push(JSON.parse(e.data));
+  c.closed = new Promise((r) => (ws.onclose = (e) => r(e.code)));
+  c.next = (type) => until(type, () => c.msgs.find((m) => m.type === type), 5000);
+  return c;
+}
+const authText = (id, nonce, origin = DEV) => `libero-auth-v1\n${origin}\n${id}\n${nonce}`;
+async function login(a) {
+  const c = await dial(a.id);
+  const { nonce } = await c.next("challenge");
+  c.send({ v: 1, type: "auth", signature: a.key.sign(authText(a.id, nonce)) });
+  await c.next("ready");
+  return c;
+}
+async function enrollBinary(dir, code) {
+  const p = start(liberod, ["enroll", "--hub", DEV, "--state", dir]);
+  p.stdin.end(code + "\n");
+  return { code: await p.done, out: p.out };
+}
+
+before(async () => {
+  execFileSync("go", ["build", "-o", liberod, "."], { cwd: join(hubDir, "../agent"), stdio: "inherit" });
+  const pair = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  accessKey = pair.privateKey;
+  const jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256" };
+  jwks = http.createServer((_, res) => res.setHeader("Content-Type", "application/json").end(JSON.stringify({ keys: [jwk] })));
+  await new Promise((r) => jwks.listen(8793, "127.0.0.1", r));
+  provider = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    asked.push({ key: req.headers["x-api-key"], ...JSON.parse(body) });
+    const fail = body.includes("please fail");
+    res.writeHead(fail ? 500 : 200, { "Content-Type": "application/json" }).end(JSON.stringify(fail ? { error: "provider-internal" }
+      : { content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "Free up space." }], usage: { input_tokens: 1000, output_tokens: 200 } }));
+  });
+  await new Promise((r) => provider.listen(8794, "127.0.0.1", r));
+  hub(8791, VARS);
+  hub(8792, { ACCESS_ISSUER: "http://127.0.0.1:8793", ACCESS_AUD: "aud-1" });
+  for (const base of [DEV, PROD]) await until(base, () => fetch(base).then(() => true), 90_000);
+}, { timeout: 120_000 });
+
+after(async () => {
+  await Promise.all(procs.map((p) => stop(p, "SIGKILL")));
+  jwks?.close();
+  provider?.close();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+test("the page and API need a valid Access login", async () => {
+  const token = (over = {}, key = accessKey) =>
+    new SignJWT({ email: "me@example.com" }).setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer(over.iss ?? "http://127.0.0.1:8793").setAudience(over.aud ?? "aud-1").setExpirationTime(over.exp ?? "5m").sign(key);
+  const get = async (t, path = "/api/state") => (await fetch(PROD + path, { headers: t ? { "Cf-Access-Jwt-Assertion": t } : {} })).status;
+  const other = (await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])).privateKey;
+  assert.equal(await get(), 403);
+  assert.equal(await get(null, "/"), 403);
+  assert.equal(await get("junk"), 403);
+  assert.equal(await get(await token({ aud: "other-app" })), 403);
+  assert.equal(await get(await token({ iss: "https://evil.example" })), 403);
+  assert.equal(await get(await token({ exp: Math.floor(Date.now() / 1000) - 60 })), 403);
+  assert.equal(await get(await token({}, other)), 403);
+  assert.equal(await get(await token()), 200);
+  assert.equal(await get(await token(), "/"), 200);
+  assert.equal((await post(PROD, "/api/enrollments", { name: "x" })).status, 403);
+});
+
+test("another website cannot act for the admin", async () => {
+  assert.equal((await post(DEV, "/api/enrollments", { name: "x" }, { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await post(DEV, "/api/enrollments", { name: "x" }, { "Content-Type": "text/plain" })).status, 400);
+});
+
+test("a code works once, needs proof of the key, and is tied to this hub", async () => {
+  const code = await newCode("codes"), a = keypair(), b = keypair();
+  const tryIt = async (body) => (await post(DEV, "/agent/enroll", body)).status;
+  assert.equal(await tryIt({ ...enrollBody(a, code), signature: b.sign("x") }), 403);
+  assert.equal(await tryIt(enrollBody(a, code, "https://other-hub.example")), 403);
+  assert.equal(await tryIt(enrollBody(a, "wrong")), 403);
+  const race = await Promise.all([a, b].map((k) => tryIt(enrollBody(k, code))));
+  assert.deepEqual(race.sort(), [200, 403]);
+  assert.equal(await tryIt(enrollBody(keypair(), code)), 403);
+  assert.equal((await post(DEV, "/api/enrollments", { name: "codes" })).status, 409);
+});
+
+test("connecting needs the right key and a fresh challenge", async () => {
+  const a = await enrolled("handshake");
+  let c = await dial(a.id);
+  const first = (await c.next("challenge")).nonce;
+  c.send({ v: 1, type: "auth", signature: keypair().sign(authText(a.id, first)) });
+  assert.equal(await c.closed, 4001, "wrong key");
+
+  c = await dial(a.id);
+  assert.notEqual((await c.next("challenge")).nonce, first);
+  c.send({ v: 1, type: "auth", signature: a.key.sign(authText(a.id, first)) });
+  assert.equal(await c.closed, 4001, "replayed challenge");
+
+  c = await dial(a.id);
+  const { nonce } = await c.next("challenge");
+  c.send({ v: 1, type: "auth", signature: a.key.sign(authText(a.id, nonce, "https://evil.example")) });
+  assert.equal(await c.closed, 4001, "signature made for another hub");
+
+  c = await dial(a.id);
+  await c.next("challenge");
+  c.send({ v: 1, type: "status", hostname: "fake" });
+  assert.equal(await c.closed, 4001, "status before login");
+  assert.equal((await agentNamed("handshake")).status, null);
+
+  c = await dial("00000000-0000-0000-0000-000000000000");
+  assert.equal(await c.closed, 1006, "unknown agent");
+});
+
+test("a silent connection is dropped", async () => {
+  const a = await enrolled("silent");
+  const c = await dial(a.id);
+  await c.next("challenge");
+  assert.equal(c.ws.readyState, WebSocket.OPEN);
+  // CLOSING means that the hub's close frame arrived. The local simulator may keep the TCP link longer.
+  await until("the hub to close it", () => c.ws.readyState >= WebSocket.CLOSING, 14_000);
+});
+
+test("reports are cleaned, and bad messages end the connection", async () => {
+  const a = await enrolled("reports");
+  let c = await login(a);
+  c.send({ v: 1, type: "status", hostname: "h".repeat(500), cpus: "many", load1: -4, mem_used: 1, extra: "x" });
+  const s = await until("status", async () => (await agentNamed("reports")).status);
+  assert.equal(s.hostname.length, 100);
+  assert.equal(s.cpus, null);
+  assert.equal(s.load1, null);
+  assert.equal(s.mem_used, 1);
+  assert.ok(!("extra" in s));
+  c.send("not json");
+  assert.equal(await c.closed, 4002);
+  c = await login(a);
+  c.send({ v: 1, type: "status", hostname: "x".repeat(70_000) });
+  assert.equal(await c.closed, 4002);
+});
+
+test("a second connection replaces the first", async () => {
+  const a = await enrolled("twice");
+  const one = await login(a);
+  await login(a);
+  assert.equal(await one.closed, 4000);
+  assert.equal((await agentNamed("twice")).state !== "offline", true);
+});
+
+test("the real agent enrolls, reports, reconnects and stops when revoked", async () => {
+  const dir = join(tmp, "agent-state");
+  const code = await newCode("real");
+  const e = await enrollBinary(dir, code);
+  assert.equal(e.code, 0, e.out);
+  assert.ok(!e.out.includes(code));
+  const waiting = await agentNamed("real");
+  assert.equal(waiting.state, "pending");
+  const print = printOf(waiting.public_key, waiting.box_key);
+  assert.ok(e.out.includes(print), "the machine and the page show the same fingerprint");
+  assert.equal(statSync(join(dir, "agent.json")).mode & 0o777, 0o600);
+  assert.notEqual((await enrollBinary(join(tmp, "again"), code)).code, 0, "used code");
+
+  chmodSync(join(dir, "agent.json"), 0o644);
+  assert.equal(await start(liberod, ["run", "--state", dir]).done, 1, "refuses a readable key");
+  chmodSync(join(dir, "agent.json"), 0o600);
+
+  const log = join(tmp, "app.log"), policy = join(tmp, "policy.json");
+  writeFileSync(log, "");
+  writeFileSync(policy, JSON.stringify({ jobs: ["system", "logs"], log_files: [log], log_units: [], docker: "", model: true }), { mode: 0o644 });
+  const agent = start(liberod, ["run", "--state", dir, "--policy", policy]);
+  await until("waiting", () => agent.out.includes(`waiting for approval on the page; fingerprint ${print}`));
+  assert.equal(await act(waiting.id, "approve", { fingerprint: print }), 200);
+  const a = await until("online", async () => { const x = await agentNamed("real"); return x?.state === "online" && x; });
+  assert.ok(a.status.hostname && a.status.disk_total > 0);
+
+  // Pulls its job, and reports what it finds, with secrets removed and the model's explanation.
+  const job = (body) => act(a.id, "assignment", { ...PLAN, ...body });
+  const says = (text) => until(text, async () => (await agentNamed("real")).status.job.startsWith(text));
+  assert.equal(await job({ job: "docker", options: {} }), 200);
+  await says("refused: this machine's policy does not allow the docker job");
+  assert.equal(await job({ job: "logs", options: { files: ["/etc/passwd"] } }), 200);
+  await says("refused: this machine's policy does not allow /etc/passwd");
+  assert.equal(await job({ job: "logs", options: { files: [log] } }), 200);
+  await says("logs");
+  await sleep(500);
+  appendFileSync(log, "all good\nERROR login password=hunter2 failed\n");
+  const found = await until("issue", async () => (await state()).issues.find((i) => i.agent_name === "real" && i.explanation), 30_000);
+  assert.equal(found.explanation, "Free up space.");
+  assert.match(found.detail, /ERROR login password=\[redacted\] failed/);
+  assert.ok(!JSON.stringify(asked).includes("hunter2"));
+  assert.equal((await post(DEV, `/api/issues/${found.id}/dismiss`, {})).status, 200);
+  appendFileSync(log, "ERROR again\n");
+  await sleep(8000);
+  assert.ok(!(await state()).issues.some((i) => i.agent_name === "real"), "stays dismissed");
+
+  // Secrets: only this agent can open them, and not under another name.
+  const target = await agentNamed("real");
+  const sealed = await seal(target, "SLACK_TOKEN", "s3cret-value");
+  assert.equal(await act(a.id, "secret", { name: "SLACK_TOKEN", sealed }), 200);
+  await until("one secret", () => agent.out.includes("1 secrets"));
+  assert.ok(!JSON.stringify(await state()).includes(sealed), "the page never gets a secret back");
+  assert.equal(await act(a.id, "secret", { name: "OTHER", sealed }), 200);
+  await says("logs; can't open secret OTHER");
+  assert.equal(await act(a.id, "secret-delete", { name: "OTHER" }), 200);
+  await until("back to normal", async () => (await agentNamed("real")).status.job === "logs");
+  for (const f of ["agent.json", "config.json"]) {
+    assert.equal(statSync(join(dir, f)).mode & 0o777, 0o600);
+    assert.ok(!readFileSync(join(dir, f), "utf8").includes("s3cret-value"));
+  }
+  assert.ok(!agent.out.includes("s3cret-value"));
+
+  assert.equal(await job({ job: "system", options: { disk_pct: 0.01 } }), 200);
+  await until("disk issue", async () => (await state()).issues.some((i) => i.title === "Disk is nearly full"), 30_000);
+
+  // Restart the hub: the agent comes back by itself, and the hub still knows it.
+  await stop(procs[0], "SIGKILL");
+  await until("disconnect", () => agent.out.includes("disconnected"));
+  procs[0] = hub(8791, VARS);
+  await until("reconnect", () => agent.out.match(/^connected$/gm)?.length >= 2, 90_000);
+  await until("online again", async () => (await agentNamed("real"))?.state === "online");
+
+  assert.equal((await post(DEV, `/api/agents/${a.id}/revoke`, {})).status, 200);
+  assert.equal(await agent.done, 78);
+  assert.equal(await start(liberod, ["run", "--state", dir]).done, 78, "stays revoked");
+  assert.equal(await agentNamed("real"), undefined);
+  const actions = (await state()).events.filter((x) => x.agent_name === "real").map((x) => x.action);
+  for (const want of ["enrollment.created", "agent.enrolled", "agent.approved", "agent.assigned", "secret.set", "agent.connected", "agent.revoked"]) {
+    assert.ok(actions.includes(want), want);
+  }
+  assert.ok(!readFileSync(join(dir, "agent.json"), "utf8").includes(code));
+});
+
+test("the agent refuses a hub without https", async () => {
+  const p = start(liberod, ["enroll", "--hub", "http://hub.example.com", "--state", join(tmp, "x")]);
+  p.stdin.end("code\n");
+  assert.equal(await p.done, 1);
+  assert.match(p.out, /must use https/);
+});
+
+test("a new agent can do nothing until its fingerprint is approved", async () => {
+  const a = await enrolled("newcomer", false);
+  assert.equal(await (await dial(a.id)).closed, 1006);
+  assert.equal((await ask(a)).status, 403);
+  assert.equal(await act(a.id, "assignment", PLAN), 409);
+  assert.equal(await act(a.id, "approve", { fingerprint: printOf(keypair().pub, a.key.box) }), 409, "someone else's key");
+  assert.equal(await act(a.id, "approve", {}), 409);
+  assert.equal((await agentNamed("newcomer")).state, "pending");
+  assert.equal(await act(a.id, "approve", { fingerprint: printOf(a.key.pub, a.key.box) }), 200);
+  const c = await login(a);
+  assert.equal((await c.next("config")).job, "none");
+  const b = await enrolled("rejected", false);
+  assert.equal(await act(b.id, "revoke"), 200);
+  assert.equal(await act(b.id, "approve", { fingerprint: printOf(b.key.pub, b.key.box) }), 409);
+});
+
+test("model calls: signed once, limited to the assigned model and credit", async () => {
+  const a = await enrolled("thinker");
+  assert.equal((await ask(a)).status, 403, "no model yet");
+  assert.equal(await act(a.id, "assignment", { ...PLAN, model: "gpt-x" }), 400);
+  assert.equal(await act(a.id, "assignment", PLAN), 200);
+
+  const nonce = b64(randomBytes(24));
+  const res = await ask(a, { nonce });
+  assert.deepEqual([res.status, await res.json()], [200, { text: "Free up space.", input_tokens: 1000, output_tokens: 200 }]);
+  const sent = asked.at(-1);
+  assert.equal(sent.key, "sk-provider");
+  assert.equal(sent.model, "claude-haiku-5-5");
+  assert.ok(!("tools" in sent));
+  assert.equal((await ask(a, { nonce })).status, 401, "replay");
+  assert.equal((await ask(a, { key: keypair() })).status, 401, "wrong key");
+  assert.equal((await ask(a, { body: '{"system":"s","prompt":"changed"}' })).status, 401, "changed body");
+  assert.equal((await ask(a, { skew: -600 })).status, 401, "old request");
+  assert.equal((await ask(a, { prompt: "x".repeat(40_000) })).status, 413);
+  const failed = await ask(a, { prompt: "please fail" });
+  assert.equal(failed.status, 502);
+  assert.ok(!(await failed.text()).includes("provider-internal"));
+
+  let t = (await agentNamed("thinker")).today;
+  assert.ok(Math.abs(t.spent - 0.0002) < 1e-9, `failed call is free: ${t.spent}`); // 1000 x $0.10 + 200 x $0.50 per million
+  assert.deepEqual([t.input, t.output], [1000, 200]);
+
+  // Room for exactly one more call at its highest price, asked for five times at once.
+  assert.equal(await act(a.id, "assignment", { ...PLAN, daily_budget_usd: 0.0002 + 0.0012 }), 200);
+  const codes = (await Promise.all(Array.from({ length: 5 }, () => ask(a)))).map((r) => r.status);
+  assert.ok(codes.includes(200) && codes.includes(402), codes.join());
+  assert.equal(await act(a.id, "assignment", { ...PLAN, daily_budget_usd: 0 }), 200);
+  assert.equal((await ask(a)).status, 402);
+  t = (await agentNamed("thinker")).today;
+  assert.ok(t.spent <= 0.0014);
+
+  assert.equal(await act(a.id, "revoke"), 200);
+  assert.equal((await ask(a)).status, 403);
+});

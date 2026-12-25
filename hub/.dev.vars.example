@@ -1,0 +1,2 @@
+# Copy to .dev.vars for local work. Skips login, and only works on localhost.
+DEV_ADMIN=1
