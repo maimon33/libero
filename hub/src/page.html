@@ -384,7 +384,7 @@ $("add").onsubmit = async (ev) => {
   target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (t) { cmd.textContent = t.command(last.agent_url, r.code); note.textContent = t.note; } };
   const picker = field("Get a command that installs the agent", target); picker.style.cssText = "max-width: 320px; margin: 16px 0 10px";
   const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again.`); intro.style.marginTop = "16px";
-  $("code").replaceChildren(intro, box("row", el("code", r.code, "fp"), copier("Copy code", () => r.code)), picker, helper);
+  $("code").replaceChildren(intro, box("row", el("code", r.code, "fp"), copier("Copy code", () => r.code)), el("p", `Agents connect to ${last.agent_url}`, "dim small"), picker, helper);
   $("code").hidden = false; $("name").value = "";
 };
 

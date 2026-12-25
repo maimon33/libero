@@ -1,5 +1,6 @@
 # Installs or updates the Libero agent on Windows. Run in PowerShell as administrator:
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/maimon33/libero/main/install.ps1))) https://your-hub [code]
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/maimon33/libero/main/install.ps1))) HUB [code]
+# The page fills in HUB: the address for agents, https://libero-hub.<account>.workers.dev
 param([string]$Hub, [string]$Code)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Windows PowerShell downloads very slowly with a progress bar
@@ -13,7 +14,7 @@ $enrolled = Test-Path "$state\agent.json"
 
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this in PowerShell as administrator.' }
-if (-not $Hub -and -not $enrolled) { throw 'Give the address of your hub, such as https://libero.example.com' }
+if (-not $Hub -and -not $enrolled) { throw "Give the agents' address from the page, such as https://libero-hub.YOUR-ACCOUNT.workers.dev" }
 $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'AMD64' { 'amd64' } 'ARM64' { 'arm64' } default { throw "No build for $_" } }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())

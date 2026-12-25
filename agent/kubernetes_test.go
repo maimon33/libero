@@ -105,6 +105,7 @@ func TestKubernetesIdentity(t *testing.T) {
 	enrolled := 0
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		enrolled++
+		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"agent_id":"id-1","name":"prod"}`)
 	}))
 	defer hub.Close()

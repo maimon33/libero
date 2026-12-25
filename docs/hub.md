@@ -79,6 +79,9 @@ the page included.
 | `GET /agent/connect` | an approved agent that signs a fresh challenge with its own key |
 | `POST /agent/model` | an approved agent's signature over that one request, and credit left |
 
+This address is public, and has no bot protection. Knowing it gives nobody access. Someone could flood it, though, and use
+up the day's requests on the Free plan. The hub then stops until midnight UTC. Agents keep watching and report afterwards.
+
 ### The workflow
 
 `.github/workflows/deploy.yml` tests every push to `main`, deploys the hub, and checks that it answers and is locked.
