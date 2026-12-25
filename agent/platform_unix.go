@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -71,4 +72,30 @@ func firstNumber(path string) *float64 {
 		return nil
 	}
 	return &n
+}
+
+func ownMemory() *uint64 {
+	data, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return nil
+	}
+	f := strings.Fields(string(data))
+	if len(f) < 2 {
+		return nil
+	}
+	pages, err := strconv.ParseUint(f[1], 10, 64)
+	if err != nil {
+		return nil
+	}
+	n := pages * uint64(os.Getpagesize())
+	return &n
+}
+
+func ownCPU() *float64 {
+	var u syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &u) != nil {
+		return nil
+	}
+	s := time.Duration(u.Utime.Nano() + u.Stime.Nano()).Seconds()
+	return &s
 }

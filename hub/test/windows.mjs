@@ -72,6 +72,8 @@ try {
   // The same line without a code updates it and keeps the identity.
   assert.match(ps(line, env), /Updated and restarted/);
   await until("online after the update", async () => { const x = await agent(); return x.id === a.id && x.state === "online"; });
+  const own = (await agent()).status;
+  assert.ok(own.self_mem > 1e6 && own.self_cpu_s >= 0 && own.self_disk > 1e6, JSON.stringify(own));
   failed = false;
   console.log("Windows install works.");
 } finally {

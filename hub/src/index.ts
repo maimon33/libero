@@ -52,6 +52,7 @@ export default {
       if (url.pathname === "/api/state") return json({ admin, agent_url: env.AGENT_URL || url.origin, latest: LATEST, models: Object.keys(MODELS), ...(await hub.state()) });
       const detail = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
       if (detail) return json(await hub.history(detail[1]!, Number(url.searchParams.get("days"))));
+      if (url.pathname === "/api/storage") return json(await hub.storage());
       const check = url.pathname.match(/^\/api\/checks\/(\d{1,15})$/);
       if (check) return json({ check: await hub.check(Number(check[1])) });
       return json({ error: "not found" }, 404);
@@ -94,6 +95,12 @@ export default {
         const assignment = parseAssignment(body);
         return typeof assignment === "string" ? json({ error: assignment }, 400) : done(await hub.assign(id, assignment, admin));
       }
+      if (id && action === "storage") {
+        const whole = (v: unknown, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max;
+        if (!whole(body.limit_mb, 1000) || !whole(body.keep_days, 90)) return json({ error: "Keep 1 to 1000 MB, for 1 to 90 days." }, 400);
+        return done(await hub.limitStorage(id, body.limit_mb, body.keep_days, admin));
+      }
+      if (id && action === "purge") return done(await hub.purge(id, str(body.what), admin));
       if (id && action === "mute") {
         const minutes = body.minutes;
         if (typeof minutes !== "number" || !(minutes >= 0 && minutes <= 43_200)) return json({ error: "Mute for 30 days at most." }, 400);

@@ -125,6 +125,7 @@ func session(ctx context.Context, m *manager) error {
 				readErr <- err
 				return
 			}
+			bytesGot.Add(uint64(len(data)))
 			var head message
 			if json.Unmarshal(data, &head) != nil || head.V != 1 {
 				continue
@@ -234,6 +235,7 @@ func send(ctx context.Context, conn *websocket.Conn, v any) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
+	bytesSent.Add(uint64(len(data)))
 	return conn.Write(ctx, websocket.MessageText, data)
 }
 

@@ -133,6 +133,7 @@ func (m *manager) apply(ctx context.Context, data []byte) {
 
 func (m *manager) status() status {
 	s := collect()
+	s.footprint = measure(filepath.Dir(m.path))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s.Job, s.ConfigVersion, s.Checks = m.job, m.cfg.Version, m.policy.checks()

@@ -24,6 +24,9 @@ const BUCKET_MS = 600_000; // history keeps the highest value of each 10 minutes
 const HISTORY_MS = 30 * DAY_MS;
 const CHECK_WAIT_MS = 30_000;
 const KEEP_CHECKS = 10;
+const TRIM_EVERY_MS = 6 * 3_600_000; // adding up the sizes reads every row, so not at each alarm
+const DEFAULT_LIMIT_MB = 20;
+const DEFAULT_KEEP_DAYS = 90;
 const MAX_MESSAGE = 65_536;
 
 // Close codes the agent acts on.
@@ -51,7 +54,18 @@ type AgentRow = {
   ip: string | null;
   muted_until: number | null;
   told_version: string | null;
+  limit_mb: number | null;
+  keep_days: number | null;
 };
+
+/** What the hub keeps for each agent, and about how many bytes a row takes. */
+const STORED = {
+  history: [["metrics", "75"]],
+  checks: [["checks", "70 + length(CAST(what || actor || output AS BLOB))"]],
+  alerts: [["alerts", "110 + length(CAST(agent_name || title || detail AS BLOB))"], ["issues", "110 + length(CAST(key || title || detail || explanation AS BLOB))"]],
+  usage: [["calls", "190"]],
+} as const;
+type Stored = keyof typeof STORED;
 
 type CheckRow = { id: number; what: string; actor: string; at: number; done_at: number | null; ok: number | null; output: string };
 
@@ -105,6 +119,7 @@ export class Hub extends DurableObject<Env> {
         PRIMARY KEY (alert_id, channel_id));
     `);
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS metrics (
         agent_id TEXT NOT NULL, at INTEGER NOT NULL, mem REAL, disk REAL, load REAL, PRIMARY KEY (agent_id, at)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS checks (
@@ -125,6 +140,9 @@ export class Hub extends DurableObject<Env> {
     if (!columns.includes("down_at")) this.sql.exec("ALTER TABLE agents ADD COLUMN down_at INTEGER");
     if (!columns.includes("ip")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN connected_at INTEGER; ALTER TABLE agents ADD COLUMN ip TEXT");
+    }
+    if (!columns.includes("limit_mb")) {
+      this.sql.exec("ALTER TABLE agents ADD COLUMN limit_mb INTEGER; ALTER TABLE agents ADD COLUMN keep_days INTEGER");
     }
     if (!columns.includes("muted_until")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN muted_until INTEGER; ALTER TABLE agents ADD COLUMN told_version TEXT");
@@ -236,6 +254,95 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec("UPDATE deliveries SET next_at = ? WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ?)", until ?? Date.now(), id);
     this.log(actor, until ? "agent.muted" : "agent.unmuted", row.name);
     await this.schedule(until ?? Date.now());
+    return null;
+  }
+
+  private stored(id: string) {
+    return (Object.keys(STORED) as Stored[]).map((what) => {
+      const sums = STORED[what].map(([table, bytes]) =>
+        this.sql.exec<{ rows: number; bytes: number }>(`SELECT COUNT(*) AS rows, COALESCE(SUM(${bytes}), 0) AS bytes FROM ${table} WHERE agent_id = ?`, id).one());
+      return { what, rows: sums.reduce((n, s) => n + s.rows, 0), bytes: sums.reduce((n, s) => n + s.bytes, 0) };
+    });
+  }
+
+  /** How much is kept in all, and for each agent, including deleted ones that left something behind. */
+  async storage() {
+    const names = new Map<string, { name: string; gone: boolean }>();
+    // A machine that was never approved has no row any more, only its alert.
+    for (const a of this.sql.exec<{ id: string; name: string }>("SELECT DISTINCT agent_id AS id, agent_name AS name FROM alerts").toArray()) names.set(a.id, { name: a.name, gone: true });
+    for (const a of this.sql.exec<AgentRow>("SELECT * FROM agents").toArray()) names.set(a.id, { name: a.name, gone: a.revoked_at !== null });
+    const agents = [...names].map(([id, a]) => ({ id, ...a, bytes: this.stored(id).reduce((n, s) => n + s.bytes, 0) }))
+      .filter((a) => a.bytes || !a.gone).sort((a, b) => b.bytes - a.bytes);
+    return { total: this.sql.databaseSize, agents };
+  }
+
+  /** How much of an agent's data to keep: a size, a time, and whichever is reached first. */
+  async limitStorage(id: string, mb: number, days: number, actor: string): Promise<string | null> {
+    if (!this.approved(id)) return "No such agent.";
+    this.sql.exec("UPDATE agents SET limit_mb = ?, keep_days = ? WHERE id = ?", mb, days, id);
+    const row = this.approved(id)!;
+    this.log(actor, "agent.storage", row.name);
+    this.trim(row);
+    return null;
+  }
+
+  private trimAll(): void {
+    this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('trimmed_at', ?)", Date.now());
+    for (const row of this.sql.exec<AgentRow>("SELECT * FROM agents").toArray()) this.trim(row);
+  }
+
+  /** Deletes an agent's data that is too old, and then the oldest once it has more than its limit, down to 80% of it. */
+  private trim({ id, name, limit_mb, keep_days }: AgentRow): void {
+    const now = Date.now(), limit = (limit_mb ?? DEFAULT_LIMIT_MB) * 1e6;
+    const kept = "id NOT IN (SELECT alert_id FROM deliveries)";
+    const keepCalls = Math.min(startOfDay(now), now - 2 * CLOCK_SKEW_MS);
+    // What can grow fast goes first. The same rows stay as when someone deletes the data by hand.
+    const steps: [Stored, string, string, string][] = [
+      ["alerts", "alerts", "id", kept], ["alerts", "issues", "id", "resolved_at IS NOT NULL"],
+      ["usage", "calls", "id", `at < ${keepCalls}`], ["history", "metrics", "at", "1"], ["checks", "checks", "id", "1"],
+    ];
+    const oldest = now - (keep_days ?? DEFAULT_KEEP_DAYS) * DAY_MS;
+    for (const [, table, , may] of steps) {
+      this.sql.exec(`DELETE FROM ${table} WHERE agent_id = ? AND ${may} AND ${table === "issues" ? "resolved_at" : "at"} < ?`, id, oldest);
+    }
+    let over = this.stored(id).reduce((n, s) => n + s.bytes, 0) - limit;
+    if (over <= 0) return;
+    over += 0.2 * limit;
+    for (const [what, table, order, may] of steps) {
+      if (over <= 0) break;
+      const bytes = STORED[what].find(([t]) => t === table)![1];
+      const { rows, size } = this.sql.exec<{ rows: number; size: number }>(
+        `SELECT COUNT(*) AS rows, COALESCE(SUM(${bytes}), 0) AS size FROM ${table} WHERE agent_id = ? AND ${may}`, id).one();
+      if (!rows) continue;
+      const n = Math.min(rows, Math.ceil((rows * over) / size));
+      this.sql.exec(`DELETE FROM ${table} WHERE agent_id = ?1 AND ${may} AND ${order} <= (SELECT ${order} FROM ${table} WHERE agent_id = ?1 AND ${may} ORDER BY ${order} LIMIT 1 OFFSET ?2)`, id, n - 1);
+      over -= (size * n) / rows;
+    }
+    this.log("hub", "agent.trimmed", name);
+  }
+
+  /** Deletes stored data. Issues that are open now stay, and so does what the hub needs to keep its limits. */
+  async purge(id: string, what: string, actor: string): Promise<string | null> {
+    if (what !== "all" && !Object.hasOwn(STORED, what)) return "Unknown data.";
+    const row = this.agent(id), gone = !row || row.revoked_at !== null, now = Date.now();
+    const name = row?.name ?? this.sql.exec<{ name: string }>("SELECT agent_name AS name FROM alerts WHERE agent_id = ? LIMIT 1", id).toArray()[0]?.name;
+    if (!name) return "No such agent.";
+    const wants = (w: Stored) => what === "all" || what === w;
+    if (wants("history")) this.sql.exec("DELETE FROM metrics WHERE agent_id = ?", id);
+    if (wants("checks")) this.sql.exec("DELETE FROM checks WHERE agent_id = ?", id);
+    if (wants("alerts")) {
+      // Not the ones that still have to be sent.
+      this.sql.exec("DELETE FROM alerts WHERE agent_id = ? AND id NOT IN (SELECT alert_id FROM deliveries)", id);
+      this.sql.exec("DELETE FROM issues WHERE agent_id = ? AND resolved_at IS NOT NULL", id);
+    }
+    if (wants("usage")) {
+      // Today's calls count towards the daily credit, and recent ones stop a request from being used twice.
+      const keep = Math.min(startOfDay(now), now - 2 * CLOCK_SKEW_MS);
+      this.sql.exec("DELETE FROM calls WHERE agent_id = ? AND at < ?", id, gone ? now - 2 * CLOCK_SKEW_MS : keep);
+    }
+    // The row itself stays: it is how the hub tells a deleted agent to stop for good.
+    if (gone && what === "all") this.sql.exec("UPDATE agents SET status = NULL, ip = NULL WHERE id = ?", id);
+    this.log(actor, "agent.purged", name);
     return null;
   }
 
@@ -404,7 +511,7 @@ export class Hub extends DurableObject<Env> {
       "SELECT id, what, actor, at, done_at, ok, output FROM checks WHERE agent_id = ? ORDER BY id DESC", id).toArray().map(showCheck);
     const issues = this.sql.exec<{ id: number; title: string; detail: string; explanation: string; count: number; opened_at: number; resolved_at: number | null; dismissed_at: number | null }>(
       "SELECT id, title, detail, explanation, count, opened_at, resolved_at, dismissed_at FROM issues WHERE agent_id = ? AND (resolved_at IS NOT NULL OR dismissed_at IS NOT NULL) ORDER BY id DESC LIMIT 30", id).toArray();
-    return { issues, checks, metrics, step };
+    return { issues, checks, metrics, step, stored: this.stored(id) };
   }
 
   async state() {
@@ -436,6 +543,8 @@ export class Hub extends DurableObject<Env> {
           state: a.approved_at === null ? "pending" : !connected ? "offline" : fresh ? "online" : "not responding",
           status: a.status ? (JSON.parse(a.status) as Status) : null,
           assignment: readAssignment(a.assignment),
+          limit_mb: a.limit_mb ?? DEFAULT_LIMIT_MB,
+          keep_days: a.keep_days ?? DEFAULT_KEEP_DAYS,
           muted_until: a.muted_until && a.muted_until > now ? a.muted_until : null,
           old: isOld(a.status ? (JSON.parse(a.status) as Status).version : null),
           assignment_version: a.assignment_version,
@@ -757,6 +866,8 @@ export class Hub extends DurableObject<Env> {
       "DELETE FROM events WHERE action IN ('agent.connected', 'agent.disconnected') AND at < ?",
       now - 30 * DAY_MS,
     );
+    const trimmed = this.sql.exec<{ value: number }>("SELECT value FROM settings WHERE name = 'trimmed_at'").toArray()[0]?.value ?? 0;
+    if (now - trimmed >= TRIM_EVERY_MS) this.trimAll();
     if (next < Infinity) await this.schedule(next);
   }
 
@@ -829,6 +940,12 @@ function cleanStatus(msg: Record<string, unknown>) {
     mem_total: num("mem_total"),
     disk_used: num("disk_used"),
     disk_total: num("disk_total"),
+    self_mem: num("self_mem"),
+    self_cpu_s: num("self_cpu_s"),
+    self_disk: num("self_disk"),
+    self_sent: num("self_sent"),
+    self_received: num("self_received"),
+    self_up_s: num("self_up_s"),
   };
 }
 type Status = ReturnType<typeof cleanStatus>;
