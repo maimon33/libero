@@ -5,16 +5,28 @@ base="${HUB_URL:-https://$1}" # HUB_URL is for trying this script locally
 issuer="${2%/}"
 fail() { echo "::error::$1"; exit 1; }
 
+head=$(mktemp)
+trap 'rm -f "$head"' EXIT
+
 # Agents must reach the Worker without a login. A made-up code must be refused by the Worker itself.
 # A new hostname can need a few minutes for its certificate.
-reply=""
 for _ in $(seq "${TRIES:-30}"); do
-  reply=$(curl -sS --max-time 10 -X POST -H 'Content-Type: application/json' -d '{"code":"check"}' "$base/agent/enroll" || true)
+  : >"$head"
+  reply=$(curl -sS --max-time 10 -D "$head" -X POST -H 'Content-Type: application/json' -d '{"code":"check"}' "$base/agent/enroll" 2>&1 || true)
   [[ "$reply" == *"enrollment refused"* ]] && break
   sleep "${PAUSE:-10}"
 done
-[[ "$reply" == *"enrollment refused"* ]] ||
-  fail "Agents can't reach the hub. Check the Access application for the path 'agent': it needs a Bypass policy."
+if [[ "$reply" != *"enrollment refused"* ]]; then
+  echo "The last answer to POST $base/agent/enroll:"
+  grep -iE '^(HTTP/|location:|server:|cf-mitigated:|content-type:|www-authenticate:)' "$head" | tr -d '\r' | cut -c1-200 || true
+  echo "$reply" | tr -s '[:space:]' ' ' | cut -c1-400
+  if grep -qi '^cf-mitigated:' "$head"; then
+    fail "Cloudflare's bot protection stops requests to /agent, so agents can't connect. Add a rule for this hostname that skips it."
+  elif grep -qiE '^location:.*cloudflareaccess\.com' "$head"; then
+    fail "Agents are sent to the login page. The Access application for the path 'agent' needs a Bypass policy for everyone."
+  fi
+  fail "Agents can't reach the hub. The last answer is above."
+fi
 
 # People must be sent to the Access login, for the page and the API.
 for path in / /api/state; do
