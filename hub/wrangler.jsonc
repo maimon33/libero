@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  // For email alerts. Free to addresses you verified in Cloudflare.
+  "send_email": [{ "name": "EMAIL" }],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
   // The deploy workflow adds the hostname and the two Access values from the repository's variables.
   // These keep the hub off workers.dev, so your own hostname is the only way in.

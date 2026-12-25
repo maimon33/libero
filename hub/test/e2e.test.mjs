@@ -2,7 +2,7 @@
 // Needs Go. Node 22 or later.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign, webcrypto, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, sign, webcrypto, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, appendFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -382,4 +382,115 @@ test("model calls: signed once, limited to the assigned model and credit", async
 
   assert.equal(await act(a.id, "revoke"), 200);
   assert.equal((await ask(a)).status, 403);
+});
+
+test("notifications: right channel, right agent, no leaks, no noise", async () => {
+  const got = [];
+  let refuse = 0;
+  const side = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    if (refuse > 0) { refuse--; res.writeHead(500).end(); return; }
+    got.push({ path: req.url, headers: req.headers, raw: body, ...JSON.parse(body) });
+    res.setHeader("Content-Type", "application/json").end("{}");
+  });
+  await new Promise((r) => side.listen(8797, "127.0.0.1", r));
+  // Its own hub, where an agent counts as silent after 4 seconds.
+  const base = "http://localhost:8798";
+  hub(8798, { ...VARS, TEST_NOTIFY_URL: "http://127.0.0.1:8797", TEST_DOWN_AFTER_MS: "4000" });
+  await until(base, () => fetch(base).then(() => true), 90_000);
+  const api = async (path, body) => { const r = await post(base, path, body); return { status: r.status, ...(await r.json()) }; };
+  const now = async () => (await fetch(base + "/api/state")).json();
+  const all = ["issue", "resolved", "offline", "online", "approval", "credit"];
+  try {
+    for (const bad of [{ type: "slack", url: "https://evil.example/services/x" }, { type: "webhook", url: "http://10.0.0.1/" }, { type: "webhook", url: "https://a:b@example.com/" },
+      { type: "telegram", token: "x", chat: "1" }, { type: "email", from: "a", to: "b" }, { type: "fax" }]) {
+      assert.equal((await api("/api/channels", { ...bad, kinds: all })).status, 400, JSON.stringify(bad));
+    }
+    const token = "123456:" + "A".repeat(35), slackUrl = "https://hooks.slack.com/services/T000/B000/SECRETPART";
+    assert.equal((await api("/api/channels", { type: "slack", url: slackUrl, kinds: all })).status, 201);
+    const hook = await api("/api/channels", { type: "webhook", url: "http://localhost:8797/hook", kinds: all });
+    assert.equal((await api(`/api/channels/${hook.id}/test`, {})).status, 200);
+    const t = got.find((m) => m.path === "/hook");
+    assert.equal(t.kind, "test");
+    assert.equal(t.headers["x-libero-signature"], "sha256=" + createHmac("sha256", hook.secret).update(`${t.headers["x-libero-time"]}.${t.raw}`).digest("hex"));
+
+    // Two agents. Telegram only wants issues from the second.
+    const join2 = async (name) => {
+      const key = keypair(), { code } = await api("/api/enrollments", { name });
+      const id = (await (await post(base, "/agent/enroll", enrollBody(key, code, base))).json()).agent_id;
+      await api(`/api/agents/${id}/approve`, { fingerprint: printOf(key.pub, key.box) });
+      const connect = async () => {
+        const ws = new WebSocket(base.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } });
+        const c = { ws, send: (m) => ws.send(JSON.stringify({ v: 1, ...m })) };
+        await new Promise((r) => { ws.onmessage = (e) => { const m = JSON.parse(e.data);
+          if (m.type === "challenge") c.send({ type: "auth", signature: key.sign(authText(id, m.nonce, base)) });
+          if (m.type === "ready") r(); }; });
+        c.beat = setInterval(() => c.send({ type: "status", hostname: name }), 1000);
+        c.send({ type: "status", hostname: name });
+        return c;
+      };
+      return { id, name, connect, sign: key.sign, ...(await connect()) };
+    };
+    const one = await join2("one");
+    await until("approval alerts", () => got.filter((m) => m.kind === "approval" || m.text?.includes("Waiting for your approval")).length === 2);
+    const two = await join2("two");
+    const tele = await api("/api/channels", { type: "telegram", token, chat: "-100123", kinds: ["issue"], agents: [two.id] });
+    assert.equal(tele.status, 201);
+
+    const bad = { key: "k", title: "Log match", detail: "<!channel> & <https://evil.example|click>", count: 1 };
+    one.send({ type: "issues", issues: [bad] });
+    two.send({ type: "issues", issues: [{ ...bad, title: "From two" }] });
+    const tg = await until("telegram", () => got.find((m) => m.path.startsWith("/bot")));
+    assert.equal(tg.path, `/bot${token}/sendMessage`);
+    assert.equal(tg.chat_id, "-100123");
+    assert.ok(tg.text.includes("two: From two") && tg.text.includes(`${base}/#/agent/${two.id}`));
+    const slack = await until("slack", () => got.find((m) => m.path === "/slack" && m.text.includes("one: Log match")));
+    assert.ok(slack.text.includes("&lt;!channel&gt; &amp; &lt;https://evil.example|click&gt;"), "log text can't ping people");
+
+    // The other side fails once: tried again later, not lost, and the page says so.
+    refuse = 99;
+    one.send({ type: "issues", issues: [bad, { ...bad, key: "k2", title: "Second" }] });
+    await until("error on the page", async () => (await now()).channels[0].last_error === "Refused with HTTP 500");
+    refuse = 0;
+
+    // Over: everyone who was told hears it.
+    two.send({ type: "issues", issues: [] });
+    await until("resolved", () => got.some((m) => m.kind === "resolved" && m.agent === "two"));
+
+    // With a model, an issue waits for its explanation. If it is over before that, nobody is told.
+    await api(`/api/agents/${two.id}/assignment`, { ...PLAN });
+    two.send({ type: "issues", issues: [{ ...bad, key: "spike", title: "Short spike" }] });
+    await until("kept on the page", async () => (await now()).alerts.some((a) => a.title === "Short spike"));
+    two.send({ type: "issues", issues: [] });
+    await until("over", async () => (await now()).issues.every((i) => i.agent_name !== "two"));
+
+    // Credit is told once a day.
+    await api(`/api/agents/${two.id}/assignment`, { ...PLAN, daily_budget_usd: 0 });
+    for (let i = 0; i < 3; i++) {
+      const body = '{"system":"s","prompt":"p"}', nonce = b64(randomBytes(24)), time = String(Math.floor(Date.now() / 1000));
+      assert.equal(i >= 0 && (await fetch(base + "/agent/model", { method: "POST", body, headers: { "Content-Type": "application/json", "X-Libero-Agent": two.id, "X-Libero-Time": time, "X-Libero-Nonce": nonce,
+        "X-Libero-Signature": two.sign(`libero-model-v1\n${base}\n${two.id}\n${time}\n${nonce}\n${createHash("sha256").update(body).digest("hex")}`) } })).status, 402);
+    }
+    await until("credit", () => got.some((m) => m.kind === "credit"));
+
+    // Silence, and coming back.
+    clearInterval(two.beat); two.ws.close();
+    await until("offline", () => got.some((m) => m.kind === "offline" && m.agent === "two"), 25_000);
+    const again = await two.connect();
+    await until("online", () => got.some((m) => m.kind === "online" && m.agent === "two"));
+    clearInterval(again.beat); clearInterval(one.beat); again.ws.close(); one.ws.close();
+
+    const count = (kind) => got.filter((m) => m.kind === kind && m.agent === "two").length;
+    assert.deepEqual([count("credit"), count("offline"), count("resolved")], [1, 1, 1]);
+    assert.ok(!got.some((m) => m.raw.includes("Short spike")));
+    assert.equal(got.filter((m) => m.path.startsWith("/bot")).length, 1, "telegram got only what it asked for");
+
+    const page = JSON.stringify(await now());
+    for (const secret of [token, "SECRETPART", hook.secret]) assert.ok(!page.includes(secret), "the page never gets a stored secret");
+    assert.ok((await now()).alerts.length >= 8);
+    assert.equal((await api(`/api/channels/${tele.id}/delete`, {})).status, 200);
+    assert.equal((await now()).channels.length, 2);
+  } finally {
+    side.close(); side.closeAllConnections();
+  }
 });
