@@ -27,7 +27,7 @@ const CLOSE_UNAUTHENTICATED = 4001;
 const CLOSE_BAD_MESSAGE = 4002;
 const CLOSE_REVOKED = 4003;
 
-type Socket = { agentId: string; authed: boolean; nonce: string | null; origin: string; openedAt: number };
+type Socket = { agentId: string; authed: boolean; nonce: string | null; origin: string; openedAt: number; ip: string | null };
 
 type AgentRow = {
   id: string;
@@ -42,6 +42,8 @@ type AgentRow = {
   assignment: string | null;
   assignment_version: number;
   down_at: number | null;
+  connected_at: number | null;
+  ip: string | null;
 };
 
 type ChannelRow = {
@@ -104,6 +106,9 @@ export class Hub extends DurableObject<Env> {
       `);
     }
     if (!columns.includes("down_at")) this.sql.exec("ALTER TABLE agents ADD COLUMN down_at INTEGER");
+    if (!columns.includes("ip")) {
+      this.sql.exec("ALTER TABLE agents ADD COLUMN connected_at INTEGER; ALTER TABLE agents ADD COLUMN ip TEXT");
+    }
   }
 
   // ---- Admin ----
@@ -134,9 +139,17 @@ export class Hub extends DurableObject<Env> {
     if ((await fingerprint(row.public_key, row.box_key)) !== seen) return "The fingerprint does not match.";
     const changed = this.sql.exec(
       "UPDATE agents SET approved_at = ? WHERE id = ? AND approved_at IS NULL AND revoked_at IS NULL", Date.now(), id);
-    if (changed.rowsWritten) this.log(actor, "agent.approved", row.name);
+    if (changed.rowsWritten) {
+      this.log(actor, "agent.approved", row.name);
+      this.dropApprovalMessages(id);
+    }
     await this.schedule(Date.now() + SWEEP_MS);
     return null;
+  }
+
+  /** A retry must not ask for an approval that was already decided. */
+  private dropApprovalMessages(id: string): void {
+    this.sql.exec("DELETE FROM deliveries WHERE alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND kind = 'approval')", id);
   }
 
   async revoke(id: string, actor: string): Promise<string | null> {
@@ -144,9 +157,10 @@ export class Hub extends DurableObject<Env> {
     if (!row) return "No such agent.";
     if (row.revoked_at === null) {
       const now = Date.now();
-      this.sql.exec("UPDATE agents SET revoked_at = ? WHERE id = ?", now, id);
+      this.sql.exec("UPDATE agents SET revoked_at = ?, assignment = NULL WHERE id = ?", now, id);
       this.sql.exec("DELETE FROM secrets WHERE agent_id = ?", id);
       this.sql.exec("UPDATE issues SET resolved_at = ? WHERE agent_id = ? AND resolved_at IS NULL", now, id);
+      this.dropApprovalMessages(id);
       this.log(actor, row.approved_at === null ? "agent.rejected" : "agent.revoked", row.name);
     }
     for (const ws of this.ctx.getWebSockets(id)) close(ws, CLOSE_REVOKED, "revoked");
@@ -336,6 +350,9 @@ export class Hub extends DurableObject<Env> {
           public_key: a.public_key,
           box_key: a.box_key,
           created_at: a.created_at,
+          approved_at: a.approved_at,
+          connected_at: connected ? a.connected_at : null,
+          ip: a.ip,
           last_seen: a.last_seen,
           // A dead network can leave a socket looking open, so a late heartbeat overrides it.
           state: a.approved_at === null ? "pending" : !connected ? "offline" : fresh ? "online" : "not responding",
@@ -365,13 +382,23 @@ export class Hub extends DurableObject<Env> {
     const alerts = this.sql
       .exec<{ id: number; at: number; kind: Kind; agent_id: string; agent_name: string; title: string; detail: string }>(
         "SELECT id, at, kind, agent_id, agent_name, title, detail FROM alerts ORDER BY id DESC LIMIT 200")
-      .toArray();
+      .toArray()
+      // An approval alert was written before anyone decided, so say how it ended.
+      .map((a) => (a.kind === "approval" ? { ...a, ...this.approvalOutcome(a) } : a));
     // The stored address or token of a channel never leaves the hub, only the hint does.
     const channels = this.sql.exec<ChannelRow>("SELECT * FROM channels ORDER BY id").toArray().map((c) => ({
       id: c.id, type: c.type, hint: c.hint, kinds: JSON.parse(c.kinds) as string[], agents: JSON.parse(c.agents) as string[],
       last_error: c.last_error, last_ok_at: c.last_ok_at,
     }));
     return { now, agents, enrolling, issues, events, alerts, channels };
+  }
+
+  private approvalOutcome(alert: { agent_id: string; title: string; detail: string }) {
+    const row = this.agent(alert.agent_id);
+    if (!row) return { title: "Asked to join, but was not approved in time", detail: "" };
+    if (row.approved_at !== null) return { title: "Joined and was approved", detail: "" };
+    if (row.revoked_at !== null) return { title: "Asked to join and was rejected", detail: "" };
+    return { title: alert.title, detail: alert.detail };
   }
 
   // ---- Agent ----
@@ -424,6 +451,7 @@ export class Hub extends DurableObject<Env> {
       nonce,
       origin: new URL(request.url).origin,
       openedAt: Date.now(),
+      ip: request.headers.get("CF-Connecting-IP"),
     };
     server.serializeAttachment(state);
     server.send(JSON.stringify({ v: 1, type: "challenge", nonce }));
@@ -476,6 +504,7 @@ export class Hub extends DurableObject<Env> {
       }
     }
     ws.serializeAttachment({ ...state, nonce: null, authed: true } satisfies Socket);
+    this.sql.exec("UPDATE agents SET connected_at = ?, ip = ? WHERE id = ?", Date.now(), state.ip ?? null, row.id);
     this.log(row.name, "agent.connected", row.name);
     ws.send(JSON.stringify({ v: 1, type: "ready" }));
     ws.send(this.config(row));
