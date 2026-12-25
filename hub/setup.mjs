@@ -103,8 +103,14 @@ async function main() {
   // Agents can't use a login page. The hub checks each agent's own key.
   await rule("Libero agents", `${host}/agent`, { name: "Agents", decision: "bypass", include: [{ everyone: {} }] });
 
+  const wranglerEnv = { ...process.env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: zone.account.id };
+  delete wranglerEnv.ANTHROPIC_API_KEY;
+  const door = spawnSync(process.execPath, [join(import.meta.dirname, "agent-url.mjs")], { env: wranglerEnv, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  if (door.status !== 0) throw new Stop("Agents have no address yet. See above.");
+  const agentUrl = door.stdout.trim();
+
   console.log("Deploying the hub");
-  const args = ["wrangler", "deploy", "--domain", host, "--var", `ACCESS_ISSUER:${issuer}`, "--var", `ACCESS_AUD:${page.aud}`];
+  const args = ["wrangler", "deploy", "--domain", host, "--var", `ACCESS_ISSUER:${issuer}`, "--var", `ACCESS_AUD:${page.aud}`, "--var", `AGENT_URL:${agentUrl}`];
   const dir = mkdtempSync(join(tmpdir(), "libero-"));
   try {
     if (anthropic) {
@@ -112,19 +118,18 @@ async function main() {
       writeFileSync(file, JSON.stringify({ ANTHROPIC_API_KEY: anthropic }), { mode: 0o600 });
       args.push("--secrets-file", file);
     }
-    const env = { ...process.env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: zone.account.id };
-    delete env.ANTHROPIC_API_KEY;
-    if (spawnSync("npx", args, { stdio: "inherit", env }).status !== 0) throw new Stop("The deployment failed. The reason is above.");
+    if (spawnSync("npx", args, { stdio: "inherit", env: wranglerEnv }).status !== 0) throw new Stop("The deployment failed. The reason is above.");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 
   console.log("Checking it from outside. A new address can take a few minutes.");
-  if (spawnSync("bash", [join(import.meta.dirname, "../deploy/check.sh"), host, issuer], { stdio: "inherit" }).status !== 0) {
+  if (spawnSync("bash", [join(import.meta.dirname, "../deploy/check.sh"), host, issuer, agentUrl], { stdio: "inherit" }).status !== 0) {
     throw new Stop("The hub is deployed, but the check failed. It stays locked until the login rules are right.");
   }
   console.log(`
 Done: https://${host}
+Agents connect to ${agentUrl}
 
 ${CI ? `This token can also change who gets in. To keep only a token that can deploy, add the variables below, then replace
 CLOUDFLARE_API_TOKEN with one from the "Edit Cloudflare Workers" template and delete this one.`

@@ -46,8 +46,8 @@ again updates the hub and keeps the login rules you have. Delete the token after
 The two rules, if you prefer to add them yourself in Cloudflare Zero Trust:
 
 - your hostname: allow only your email. Turn on MFA too.
-- your hostname with the path `agent`: a **Bypass** policy for everyone. Agents can't use a login page. The hub
-  checks each agent's own key instead.
+- your hostname with the path `agent`: a **Bypass** policy for everyone. This only matters if agents use your hostname
+  instead of the address below. They can't use a login page, and the hub checks each agent's own key instead.
 
 ### From your own fork
 
@@ -64,11 +64,20 @@ Runs everything on GitHub, so you need nothing on your computer.
 
 To also deploy on every push to `main`, for example after you sync your fork, add the variable `HUB_HOST`.
 
-### If agents get "Just a moment..."
+### Two addresses
 
-That is Cloudflare's bot protection. It gives a browser puzzle to every program, agents included. On the Free plan this
-is usually **Bot Fight Mode**, which covers the whole domain, and no rule can skip it. Turn it off for that domain
-under Security, or put the hub on another domain.
+People open the page at your hostname, behind the Cloudflare Access login. Agents connect to
+`https://libero-hub.<account>.workers.dev`, which the install commands use. The reason is bot protection: on the Free
+plan, Bot Fight Mode gives every program on your domain a browser puzzle, and no rule or token can skip it.
+
+Only three requests work at the agents' address, and the hub checks each of them itself. Everything else is "not found",
+the page included.
+
+| Request | What it needs |
+|---|---|
+| `POST /agent/enroll` | a code from the page: works once, for 15 minutes. The agent then waits for your approval. |
+| `GET /agent/connect` | an approved agent that signs a fresh challenge with its own key |
+| `POST /agent/model` | an approved agent's signature over that one request, and credit left |
 
 ### The workflow
 
@@ -189,7 +198,7 @@ Run `sudo systemctl restart liberod` after a change. The agent runs as its own u
 
 ## Messages
 
-JSON over one WebSocket, at `/agent/connect` with the header `X-Libero-Agent: <id>`.
+JSON over one WebSocket, at `/agent/connect` on the agents' address, with the header `X-Libero-Agent: <id>`.
 
 | From | Message |
 |---|---|

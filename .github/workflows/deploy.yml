@@ -154,7 +154,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          args=(--domain "$HUB_HOST" --var "ACCESS_ISSUER:$ACCESS_ISSUER" --var "ACCESS_AUD:$ACCESS_AUD" --message "$GITHUB_SHA")
+          agent_url=$(node agent-url.mjs)
+          echo "AGENT_URL=$agent_url" >> "$GITHUB_ENV"
+          args=(--domain "$HUB_HOST" --var "AGENT_URL:$agent_url" --var "ACCESS_ISSUER:$ACCESS_ISSUER" --var "ACCESS_AUD:$ACCESS_AUD" --message "$GITHUB_SHA")
           if [ -n "$ANTHROPIC_API_KEY" ]; then
             umask 077
             file="$RUNNER_TEMP/secrets.json"
@@ -167,7 +169,7 @@ jobs:
         if: steps.settings.outputs.mode == 'deploy'
         env:
           ACCESS_ISSUER: ${{ vars.ACCESS_ISSUER }}
-        run: ./deploy/check.sh "$HUB_HOST" "$ACCESS_ISSUER"
+        run: ./deploy/check.sh "$HUB_HOST" "$ACCESS_ISSUER" "$AGENT_URL"
 
   agent:
     needs: [test, windows]

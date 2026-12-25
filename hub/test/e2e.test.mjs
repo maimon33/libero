@@ -494,3 +494,21 @@ test("notifications: right channel, right agent, no leaks, no noise", async () =
     side.close(); side.closeAllConnections();
   }
 });
+
+test("the agents' address has no page, no API and no way around the login", async () => {
+  // Same hub, two addresses: people use localhost, agents 127.0.0.1.
+  const page = "http://localhost:8799", door = "http://127.0.0.1:8799";
+  hub(8799, { ...VARS, AGENT_URL: door });
+  await until(page, () => fetch(page).then(() => true), 90_000);
+  assert.equal((await (await fetch(page + "/api/state")).json()).agent_url, door);
+  for (const path of ["/", "/api/state", "/api/agents/x", "/agent", "/agent/other"]) assert.equal((await fetch(door + path)).status, 404, path);
+  assert.equal((await post(door, "/api/enrollments", { name: "sneaky" })).status, 404);
+  assert.equal((await fetch(door + "/agent/connect")).status, 403);
+  assert.equal((await post(door, "/agent/model", {})).status, 403);
+  assert.equal((await post(door, "/agent/enroll", { code: "check" })).status, 403);
+
+  const { code } = await (await post(page, "/api/enrollments", { name: "door" })).json();
+  const key = keypair();
+  assert.equal((await post(door, "/agent/enroll", enrollBody(key, code, page))).status, 403, "signed for the other address");
+  assert.equal((await post(door, "/agent/enroll", enrollBody(key, code, door))).status, 200);
+});

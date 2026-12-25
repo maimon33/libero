@@ -7,9 +7,9 @@
   // For email alerts. Free to addresses you verified in Cloudflare.
   "send_email": [{ "name": "EMAIL" }],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
-  // The deploy workflow adds the hostname and the two Access values from the repository's variables.
-  // These keep the hub off workers.dev, so your own hostname is the only way in.
-  "workers_dev": false,
+  // The deployment adds the hostname, the two Access values and AGENT_URL.
+  // workers.dev is the door for agents. src/index.ts serves nothing else there, so the page is only on your hostname.
+  "workers_dev": true,
   "preview_urls": false,
   "vars": {
     // From Cloudflare Zero Trust. While these are empty, the page and API refuse everyone.
