@@ -7,9 +7,9 @@ chat-driven [ops-agent](ops-agent.md) in `app/` is separate, and the two aren't 
 - `agent/`: `liberod`, a small Go daemon for each machine. It dials out and opens no ports.
 - `deploy/`: the systemd service and install script.
 
-**Works now:** enrolling with fingerprint approval, jobs (system monitor, log watcher, Docker watcher,
-Kubernetes watcher), issues, alerts by Slack, Telegram, email or webhook, a page for each agent, AI explanations with a daily credit for each agent, sealed secrets, and token, spend and latency counts.
-**Not built yet:** running commands, schedules, chat. Agents watch and report. They change nothing.
+**Works now:** enrolling with fingerprint approval, several jobs per agent (system monitor, website monitor, log
+watcher, Docker watcher, Kubernetes watcher), read-only checks, 30 days of memory, disk and load history, issues, alerts by Slack, Telegram, email or webhook, a page for each agent, AI explanations with a daily credit for each agent, sealed secrets, and token, spend and latency counts.
+**Not built yet:** actions that change something, schedules, chat. Agents watch and report. They change nothing.
 
 ## Try it locally
 
@@ -29,7 +29,7 @@ cd agent && go build -o liberod .
 ./liberod run --state /tmp/libero
 ```
 
-Approve it on the page, then use **Manage** to give it a job. To try the AI model locally, add
+Approve it on the page, then open it to give it jobs. To try the AI model locally, add
 `ANTHROPIC_API_KEY=...` to `hub/.dev.vars`, which git ignores.
 
 Tests: `cd agent && go test ./...`, and `cd hub && npm run check && npm test`, which runs the real hub and
@@ -116,7 +116,12 @@ The workflow never touches your servers, so GitHub holds no way into them. You u
 ## Add an agent
 
 Run the installer from the [README](../README.md), and compare the fingerprint before you approve it. An agent that
-isn't approved within 24 hours is removed. On Linux, run the same line again to update.
+isn't approved within 24 hours is removed. To update an agent, run the line shown on its page. It appears there when a
+new version is out.
+
+An agent can have several jobs, so one per machine is enough. The **website monitor** opens each address every 2
+minutes. It reports a site that fails twice in a row or answers with an error, and a certificate that is about to end.
+It never reads the page. It only opens public addresses, unless the machine's policy lists the host in `private_sites`.
 
 The code can also be left out of the line. The installer then asks for it.
 
@@ -131,7 +136,7 @@ sudo rm -rf /usr/local/bin/liberod /etc/systemd/system/liberod.service /etc/libe
 ### Windows
 
 The agent runs from Task Scheduler as Local Service, an account with few rights. The program and `policy.json` are in
-`C:\Program Files\Libero`, and its key is in `C:\ProgramData\Libero`. It has only the system monitor for now. Windows
+`C:\Program Files\Libero`, and its key is in `C:\ProgramData\Libero`. It has only the system and website monitors for now. Windows
 gives no load average, so it watches memory and disk. To remove it, run
 `Unregister-ScheduledTask liberod`, delete both folders, and delete the agent on the page.
 
@@ -143,13 +148,14 @@ pull an image, can't start or can't be scheduled, and for nodes in trouble. Copi
 - It may only list pods and nodes. It can't read logs or your secrets, and it can't change anything.
 - Its identity is in the Secret `libero/liberod-identity`, so it survives a new pod. Anyone who can read that Secret
   can act as the agent, so limit who can read Secrets in the `libero` namespace.
-- To update, run the installer again and leave the code empty. To remove it, run `kubectl delete namespace libero`
+- To update, run the installer again and leave the code empty. That also resets the policy in the ConfigMap
+  `liberod-policy`. To remove it, run `kubectl delete namespace libero`
   and `kubectl delete clusterrole,clusterrolebinding liberod`, then delete the agent on the page.
 
 ## Notifications
 
 The hub raises an alert when there is a new issue, an issue is over, an agent goes silent for 3 minutes or comes back,
-a new agent waits for approval, or an agent has used up its AI credit. Alerts are always on the **Alerts** page, where
+a new agent waits for approval, an agent has used up its AI credit, a machine restarted, or an agent is out of date. Alerts are always on the **Alerts** page, where
 you can filter them by agent and type. Under **Settings** you can also send them somewhere. Each channel can be limited
 to some agents and some types.
 
@@ -162,6 +168,8 @@ to some agents and some types.
 
 - With an AI model, a new issue waits up to 45 seconds so that the explanation can go with it. If the issue is over by
   then, nothing is sent.
+- You can mute one agent for up to a week, for example during maintenance. Its alerts stay on the page. What is still
+  wrong when the time is up is sent then. Restarts in that time are not sent.
 - A failed message is tried 6 times over about an hour. The page shows the last error.
 - At most 30 alerts an hour are sent for one agent. More are only kept on the page.
 - The hub has to use a channel's address or token, so unlike agent secrets it can read them. It never shows them again.
@@ -176,19 +184,33 @@ that with `X-Libero-Signature`. Refuse old times.
 
 ```json
 {
-  "jobs": ["system", "logs", "docker"],
+  "jobs": ["system", "websites", "logs", "docker"],
+  "checks": ["disk", "processes", "ports", "service", "logs"],
   "log_files": ["/var/log/nginx/*.log"],
   "log_units": ["nginx"],
+  "private_sites": ["intranet.example.com"],
   "docker": "http://127.0.0.1:2375",
   "model": true
 }
 ```
+
+An update never changes this file, so add `websites` and `checks` yourself on a machine that you installed before
+`v0.2.0`. Update the agent first, because older versions refuse a file with names they don't know.
 
 Run `sudo systemctl restart liberod` after a change. The agent runs as its own user, so give it read access too:
 
 - **Logs:** `sudo systemctl edit liberod`, then add `[Service]` and `SupplementaryGroups=adm systemd-journal`.
 - **Docker:** access to Docker's socket is as good as root. Put a read-only proxy in front of it, such as
   `tecnativa/docker-socket-proxy` with only `CONTAINERS=1`, published on `127.0.0.1:2375`.
+
+### Checks
+
+You can ask a connected agent for a check on its page: disk use, top processes, open ports, and for each service in
+`log_units` its status and last 100 log lines. All are off until you list them under `checks`.
+
+They are not commands. The hub can only send a name from the list that the machine offers, and the agent compares it
+with its own policy again. There is no free text, shell or root. The process list shows names without arguments,
+because those often hold passwords. The last 10 answers of each agent are kept in the hub, together with who asked.
 
 ## Security
 
@@ -205,7 +227,9 @@ Run `sudo systemctl restart liberod` after a change. The agent runs as its own u
   Agents hold opened secrets in memory only. No job uses one yet.
 - **Logs:** common secrets are removed before a line leaves the machine. That can't catch everything, so allow only
   logs you would share. The model gets no tools, so hostile log text can at worst cause a wrong explanation.
-- **Revoking:** closes the connection at once, deletes the agent's secrets and refuses its key from then on.
+- **Websites:** the agent checks the address it really connects to, also after a redirect, so the hub can't use it to
+  look around your private network or a cloud's metadata service.
+- **Deleting:** closes the connection at once, deletes the agent's secrets, history and check answers, and refuses its key from then on.
 
 ## Messages
 
@@ -216,9 +240,13 @@ JSON over one WebSocket, at `/agent/connect` on the agents' address, with the he
 | Hub | `{"v":1,"type":"challenge","nonce":"…"}` |
 | Agent | `{"v":1,"type":"auth","signature":"…"}` |
 | Hub | `{"v":1,"type":"ready"}` |
-| Hub | `{"v":1,"type":"config","version":3,"job":"logs","options":{…},"model":"…","secrets":[…]}` on connecting and on each change |
-| Agent | `{"v":1,"type":"status","job":"logs","config_version":3,"load1":0.4,…}` every 60 seconds |
+| Hub | `{"v":1,"type":"config","version":3,"jobs":[{"job":"logs","options":{…}}],"model":"…","secrets":[…]}` on connecting and on each change |
+| Agent | `{"v":1,"type":"status","job":"logs, system","checks":["disk"],"config_version":3,"load1":0.4,…}` every 60 seconds |
 | Agent | `{"v":1,"type":"issues","issues":[…]}`, all open issues, when they change |
+| Hub | `{"v":1,"type":"check","id":7,"check":"disk"}` when you ask for one |
+| Agent | `{"v":1,"type":"check_result","id":7,"ok":true,"output":"…"}` |
+
+A config also repeats the first job as `job` and `options`, for agents older than `v0.2.0`.
 
 Model calls are `POST /agent/model` with `{"system":"…","prompt":"…"}` and the `X-Libero-*` signature headers.
 Before the WebSocket opens, `423` means waiting for approval and `410` means revoked.

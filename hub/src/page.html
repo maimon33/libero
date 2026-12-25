@@ -8,7 +8,7 @@
 :root { color-scheme: light dark;
   --bg: light-dark(#f5f6f4, #141715); --card: light-dark(#fff, #1c201d); --ink: light-dark(#1a211c, #e6eae6);
   --dim: light-dark(#5c675f, #9aa59d); --line: light-dark(#dde2dc, #2d342f); --track: light-dark(#e6eae5, #2a302c);
-  --ok: light-dark(#1b7a43, #5fcb8b); --warn: light-dark(#955c00, #eab04d); --bad: light-dark(#b3322a, #f08a80); }
+  --ok: light-dark(#1b7a43, #5fcb8b); --warn: light-dark(#955c00, #eab04d); --bad: light-dark(#b3322a, #f08a80); --plot: light-dark(#2a78d6, #3987e5); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
@@ -31,6 +31,13 @@ dialog { width: min(460px, calc(100vw - 32px)); padding: 20px; color: var(--ink)
 dialog::backdrop { background: rgb(0 0 0 / .5); } dialog h2 { margin: 0 0 8px; } dialog ul { margin: 0 0 14px; padding-left: 20px; } dialog li { margin-bottom: 4px; } dialog .row { justify-content: flex-end; margin-top: 18px; }
 button.destroy { background: var(--bad); border-color: var(--bad); color: var(--card); } button:disabled { opacity: .45; cursor: not-allowed; }
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 20px; } .facts > div { min-width: 0; overflow-wrap: anywhere; }
+.jobs { display: grid; gap: 14px; margin: 14px 0; } .job { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; } .job .fields { margin: 10px 0 2px; }
+.plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.plot { position: relative; } .plot svg { display: block; width: 100%; height: 110px; overflow: visible; touch-action: pan-y; } .plot .top { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px; }
+.plot path { fill: none; stroke: var(--plot); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; } .plot line { stroke: var(--line); vector-effect: non-scaling-stroke; } .plot line.cross { stroke: var(--dim); }
+.plot .ends { display: flex; justify-content: space-between; margin-top: 4px; } .tip { font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; max-height: 260px; } table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } td, th { text-align: left; padding: 3px 18px 3px 0; font-weight: 400; } th { color: var(--dim); }
+summary { cursor: pointer; } pre.out { white-space: pre; overflow-x: auto; max-height: 420px; margin: 10px 0 0; } button[aria-pressed=true] { background: var(--ink); color: var(--bg); }
 .head { margin: 32px 0 12px; } .head h2 { margin: 0 auto 0 0; }
 .need { border-left: 4px solid var(--bad); border-radius: 4px 12px 12px 4px; } .need.ask { border-left-color: var(--warn); }
 .detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
@@ -80,6 +87,9 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
   <section id="v-agent" hidden>
     <div id="a-head"></div>
     <div id="a-issues"></div>
+    <div id="a-history"></div>
+    <div id="a-checks"></div>
+    <div id="a-facts"></div>
     <div id="a-forms"></div>
     <div id="a-past"></div>
   </section>
@@ -122,9 +132,12 @@ const TARGETS = {
   windows: { label: "Windows", note: "Run it in PowerShell as administrator.", command: (hub, code) => `& ([scriptblock]::Create((irm ${RAW}install.ps1))) ${hub} ${code}` },
   k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
 };
-const JOBS = { none: "No job yet", system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher" };
-const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up" };
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor" };
+const jobNames = (a) => a.assignment.jobs.map((j) => JOBS[j.job]).join(", ") || "No job yet";
+const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of", logs: "Last logs of" };
+const checkName = (what) => { const i = what.indexOf(":"); return i < 0 ? CHECKS[what] || what : `${CHECKS[what.slice(0, i)] || what.slice(0, i)} ${what.slice(i + 1)}`; };
+const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up", restart: "Machine restarted", outdated: "Agent out of date" };
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -161,6 +174,7 @@ function span(s) {
   return d ? plural(d, "day") + (h && d < 30 ? ` ${h} h` : "") : h ? `${h} h ${m} min` : plural(m, "minute");
 }
 const size = (b) => { if (b == null) return "–"; const g = b / 2 ** 30; return g >= 1024 ? (g / 1024).toFixed(1) + " TB" : g.toFixed(g < 10 ? 1 : 0) + " GB"; };
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { timeStyle: "short" });
 const date = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 /** Asks before something that can't be undone. With `word`, it has to be typed first. */
 function danger({ title, points, word, action, run }) {
@@ -210,7 +224,7 @@ async function open() {
   for (const a of document.querySelectorAll("nav a")) a.toggleAttribute("aria-current", a.hash === (view === "home" || view === "agent" ? "#/" : "#/" + view));
   scrollTo(0, 0); fail("");
   if (!last) return;
-  if (view === "agent") { buildAgent(id); drawPast(id); }
+  if (view === "agent") { for (const x of ["a-history", "a-checks", "a-past"]) $(x).replaceChildren(); buildAgent(id); drawPast(id); }
   if (view === "settings") buildChannelForm();
   await draw();
 }
@@ -239,7 +253,7 @@ async function approvalCard(a) {
 
 async function drawHome() {
   const s = last, pending = s.agents.filter((a) => a.state === "pending"), active = s.agents.filter((a) => a.state !== "pending");
-  const silent = active.filter((a) => a.state !== "online" && a.last_seen), idle = active.filter((a) => a.state === "online" && a.assignment.job === "none");
+  const silent = active.filter((a) => a.state !== "online" && a.last_seen), idle = active.filter((a) => a.state === "online" && !a.assignment.jobs.length);
   const approvals = await Promise.all(pending.map(approvalCard));
   if (s !== last) return; // something newer was drawn meanwhile
   const needs = pending.length + s.issues.length + silent.length;
@@ -258,8 +272,8 @@ async function drawHome() {
     const st = a.status || {}, n = s.issues.filter((x) => x.agent_id === a.id).length, plan = a.assignment;
     const card = link("#/agent/" + a.id); card.className = "card";
     const name = el("strong", a.name, "grow");
-    card.append(box("row", name, stateOf(a)),
-      el("p", refused(a) ? "Job refused by this machine" : JOBS[plan.job] + (a.state === "online" && st.uptime_s != null ? `, up ${span(st.uptime_s)}` : ""), refused(a) ? "late small" : "dim small"),
+    card.append(box("row", name, a.muted_until && el("span", "muted", "tag"), stateOf(a)),
+      el("p", refused(a) ? "Job refused by this machine" : jobNames(a) + (a.state === "online" && st.uptime_s != null ? `, up ${span(st.uptime_s)}` : ""), refused(a) ? "late small" : "dim small"),
       meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total),
       box("row dim small", el("span", n ? plural(n, "open issue") : "No open issues", "grow" + (n ? " offline" : "")), el("span", plan.model ? `${usd(a.today.spent)} of ${usd(plan.daily_budget_usd)}` : "")));
     card.lastChild.style.marginTop = "10px";
@@ -289,27 +303,97 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 // ---- One agent ----
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
-  if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
+  if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-history", "a-facts", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
     fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString()), fact("AI answer time", t.latency == null ? "–" : (t.latency / 1000).toFixed(1) + "s"));
   const h = el("h1", a.name);
-  $("a-head").replaceChildren(box("row", h, stateOf(a)), el("p", st.hostname ? JOBS[plan.job] : "No report yet", "dim"),
+  $("a-head").replaceChildren(box("row", h, stateOf(a)), el("p", st.hostname ? jobNames(a) : "No report yet", "dim"),
+    muteRow(a), ...(a.old ? [updateCard(a)] : []),
     ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []), box("card", facts, meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total)));
   const booted = st.uptime_s != null && a.last_seen ? a.last_seen - st.uptime_s * 1000 : null, on = a.state === "online";
   const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
-  $("a-head").append(el("h2", "Machine"), box("card facts", fact("Up for", on && booted ? span(st.uptime_s) : "–"), fact("Last started", booted ? date(booted) : "–"),
+  $("a-facts").replaceChildren(el("h2", "Machine"), box("card facts", fact("Up for", on && booted ? span(st.uptime_s) : "–"), fact("Last started", booted ? date(booted) : "–"),
       fact("Hostname", st.hostname || "–"), fact("System", st.os ? `${st.os}/${st.arch}` : "–"), fact("CPUs", st.cpus ?? "–"), fact("Memory", size(st.mem_total)), fact("Disk", size(st.disk_total))),
     el("h2", "Agent"), box("card facts", fact("Birthday", date(a.created_at)), fact("Age", span((last.now - a.created_at) / 1000)), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"),
       fact("Connected for", on && a.connected_at ? span((last.now - a.connected_at) / 1000) : "–"), fact("Connects from", a.ip || "–"), fact("Version", st.version || "–"), box("", el("div", "Fingerprint", "dim small"), print)));
   const issues = last.issues.filter((x) => x.agent_id === id);
   $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...issues.map((x) => issueCard(x, false))) : el("p", "None.", "dim"));
 }
+function muteRow(a) {
+  const mute = (minutes) => act(`/api/agents/${a.id}/mute`, { minutes });
+  const row = a.state === "pending" ? null : a.muted_until
+    ? box("row small", el("span", `Muted until ${date(a.muted_until)}. Alerts stay on this page, and what is still wrong then is sent.`, "late"), button("Unmute", () => mute(0)))
+    : box("row small", el("span", "Mute its messages for", "dim"), ...[[60, "1 hour"], [480, "8 hours"], [1440, "1 day"], [10080, "1 week"]].map(([m, t]) => button(t, () => mute(m))));
+  if (row) row.style.margin = "0 0 14px"; return row || "";
+}
+function updateCard(a) {
+  const st = a.status, k8s = a.assignment.jobs.some((j) => j.job === "kubernetes"), target = st.os === "windows" ? "windows" : k8s ? "k8s" : "linux";
+  const cmd = el("pre", TARGETS[target].command(last.agent_url, "").trim());
+  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. Run this on the machine; it keeps its identity.`), cmd, copier("Copy command", () => cmd.textContent));
+  card.style.marginBottom = "12px"; return card;
+}
+
+// ---- History: one small chart for each measure, never two scales in one ----
+const SVG = "http://www.w3.org/2000/svg";
+const shape = (tag, attrs) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+function plot(title, key, rows, step, from, to, unit) {
+  const seen = rows.filter((r) => r[key] != null), show = (v) => (unit === "%" ? Math.round(v) + "%" : v.toFixed(2));
+  if (!seen.length) return "";
+  const high = Math.max(...seen.map((r) => r[key])), top = unit === "%" ? 100 : Math.max(1, Math.ceil(high * 1.1));
+  const x = (t) => 300 * (t - from) / (to - from), y = (v) => 100 - 100 * v / top;
+  // A gap in the reports is a gap in the line.
+  let d = "", before = -Infinity;
+  for (const r of seen) { const p = `${x(r.at).toFixed(2)} ${y(r[key]).toFixed(2)}`; d += r.at - before > step * 1.5 ? `M${p}h1` : `L${p}`; before = r.at; }
+  const svg = shape("svg", { viewBox: "0 0 300 100", preserveAspectRatio: "none", role: "img", "aria-label": `${title}, highest ${show(high)}` });
+  for (const v of [0, top / 2, top]) svg.append(shape("line", { x1: 0, x2: 300, y1: y(v), y2: y(v) }));
+  const cross = shape("line", { y1: 0, y2: 100, class: "cross", visibility: "hidden" }); svg.append(shape("path", { d }), cross);
+  const rest = `highest ${show(high)}`, tip = el("span", rest, "tip dim"), when = (t) => (to - from > 2 * 86400e3 ? date(t) : clock(t));
+  svg.onpointermove = (e) => {
+    const b = svg.getBoundingClientRect(), t = from + (to - from) * (e.clientX - b.left) / b.width;
+    const r = seen.reduce((m, q) => (Math.abs(q.at - t) < Math.abs(m.at - t) ? q : m));
+    cross.setAttribute("x1", x(r.at)); cross.setAttribute("x2", x(r.at)); cross.setAttribute("visibility", "visible"); tip.textContent = `${show(r[key])} at ${when(r.at)}`;
+  };
+  svg.onpointerleave = () => { cross.setAttribute("visibility", "hidden"); tip.textContent = rest; };
+  const head = box("top", el("strong", title), tip);
+  return box("card plot", head, svg, box("ends dim small", el("span", when(from)), el("span", `scale 0 to ${top}${unit}`), el("span", "now")));
+}
+let days = 1;
+function drawHistory(id, past) {
+  const to = last.now, from = to - days * 86400e3, m = past.metrics, share = (v) => (v == null ? "–" : v + "%");
+  const range = box("row head", el("h2", "History", "grow"), ...[[1, "24 hours"], [7, "7 days"], [30, "30 days"]].map(([n, t]) => { const b = button(t, () => { days = n; drawPast(id); }); b.setAttribute("aria-pressed", n === days); return b; }));
+  const table = el("table"), tr = (cell, list) => { const r = el("tr"); r.append(...list.map((v) => el(cell, v))); return r; };
+  table.append(tr("th", ["Time", "Memory", "Disk", "Load per CPU"]), ...[...m].reverse().map((r) => tr("td", [date(r.at), share(r.mem), share(r.disk), r.load ?? "–"])));
+  const more = el("details", null, "small dim"); more.append(el("summary", "Show as a table"), box("scroll", table)); more.style.marginTop = "10px";
+  $("a-history").replaceChildren(range, ...(m.length ? [box("plots", plot("Memory", "mem", m, past.step, from, to, "%"), plot("Disk", "disk", m, past.step, from, to, "%"), plot("Load per CPU", "load", m, past.step, from, to, "")), m.length < 6 ? el("p", "Recording has just started. A point is added every 10 minutes.", "dim small") : "", more] : [el("p", "Nothing recorded in this time.", "dim")]));
+}
+
+// ---- Checks: the machine offers a list, and only that can be asked for ----
+function checkRow(c, open) {
+  const e = el("details"); e.open = open; const sum = el("summary");
+  sum.append(el("span", checkName(c.what)), el("span", c.state === "done" ? "" : "  " + c.state, "late small"), el("span", `  ${c.actor}, ${date(c.at)}`, "dim small"));
+  e.append(sum, el("pre", c.output || (c.state === "waiting" ? "Waiting for the agent…" : "No output."), "out")); return box("", e);
+}
+function drawChecks(id, past) {
+  const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-checks").replaceChildren();
+  const offered = a.status?.checks || [], list = box("card list", ...past.checks.map((c) => checkRow(c, false)));
+  const run = async (what) => {
+    const r = await act(`/api/agents/${id}/check`, { check: what }); if (!r) return;
+    const slot = el("div"); list.prepend(slot); list.hidden = false;
+    for (let i = 0; i < 35 && slot.isConnected; i++) {
+      const { check } = await call("/api/checks/" + r.id).catch(() => ({})); if (check) slot.replaceChildren(checkRow(check, true));
+      if (check && check.state !== "waiting") break; await new Promise((ok) => setTimeout(ok, 1000));
+    }
+  };
+  list.hidden = !past.checks.length; list.style.marginTop = "10px";
+  const how = a.old ? "Update the agent first." : a.status?.os === "windows" ? "Not available on Windows yet." : 'This machine allows none. To allow some, add for example "checks": ["disk", "processes", "ports", "service", "logs"] to its /etc/libero/policy.json, and restart liberod. The last two cover the services in "log_units".';
+  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : el("p", how, "dim"), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
+}
 async function drawPast(id) {
-  $("a-past").replaceChildren();
-  let past; try { past = await call("/api/agents/" + id); } catch { return; }
-  if (route().id !== id) return;
+  let past; try { past = await call(`/api/agents/${id}?days=${days}`); } catch { return; }
+  if (route().id !== id || !last.agents.some((a) => a.id === id)) return;
+  drawHistory(id, past); drawChecks(id, past);
   const alerts = last.alerts.filter((a) => a.agent_id === id).slice(0, 20);
   $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", el("span", x.title, "grow"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
     el("h2", "Recent alerts"), alerts.length ? box("card list", ...alerts.map(alertRow)) : el("p", "None.", "dim"));
@@ -318,24 +402,28 @@ function buildAgent(id) {
   const a = last.agents.find((x) => x.id === id);
   $("a-end")?.remove();
   if (!a || a.state === "pending") { $("a-forms").replaceChildren(); return; }
-  const plan = a.assignment, o = plan.options;
+  const plan = a.assignment;
   const area = (value) => { const t = el("textarea"); t.value = (value || []).join("\n"); t.spellcheck = false; return t; };
   const lines = (t) => t.value.split("\n").map((x) => x.trim()).filter(Boolean);
-  const job = pick(Object.entries(JOBS), plan.job), model = pick([["", "None"], ...last.models.map((m) => [m, m])], plan.model || "");
+  const opt = Object.fromEntries(plan.jobs.map((j) => [j.job, j.options])), o = Object.assign({}, ...Object.values(opt)), model = pick([["", "None"], ...last.models.map((m) => [m, m])], plan.model || "");
   const budget = input(plan.daily_budget_usd || 0.25, "number");
   const f = { disk: input(o.disk_pct ?? 90, "number"), mem: input(o.mem_pct ?? 90, "number"), load: input(o.load_per_cpu ?? 2, "number"),
-    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces) };
+    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces), urls: area(o.urls), cert: input(o.cert_days ?? 14, "number") };
   const groups = {
     system: [field("Disk limit, %", f.disk), field("Memory limit, %", f.mem), field("Load limit per CPU", f.load)],
     logs: [field("Log files, one per line", f.files), field("Services (journal), one per line", f.units), field("Patterns, one per line. Empty: common error words", f.patterns)],
     docker: [field("Containers, one per line. Empty: all", f.containers)],
-    kubernetes: [field("Namespaces, one per line. Empty: all, and nodes", f.namespaces)] };
-  const collect = { none: () => ({}), system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
-    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }) };
-  const extra = box("fields");
-  job.onchange = () => extra.replaceChildren(...(groups[job.value] || [])); job.onchange();
+    kubernetes: [field("Namespaces, one per line. Empty: all, and nodes", f.namespaces)],
+    websites: [field("Addresses, one per line, such as https://example.com", f.urls), field("Warn when a certificate ends within, days", f.cert)] };
+  const collect = { system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
+    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }), websites: () => ({ urls: lines(f.urls), cert_days: f.cert.valueAsNumber }) };
+  const ticks = {}, jobs = box("jobs", ...Object.entries(JOBS).map(([k, text]) => {
+    const c = ticks[k] = el("input"), l = el("label", null, "check"), more = box("fields", ...groups[k]);
+    c.type = "checkbox"; c.checked = k in opt; more.hidden = !c.checked; c.onchange = () => { more.hidden = !c.checked; };
+    l.append(c, text); return box("job", l, more);
+  }));
   const save = button("Save", async () => {
-    if (await act(`/api/agents/${id}/assignment`, { job: job.value, options: collect[job.value](), model: model.value || null, daily_budget_usd: budget.valueAsNumber })) { save.textContent = "Saved"; setTimeout(() => { save.textContent = "Save"; }, 2000); }
+    if (await act(`/api/agents/${id}/assignment`, { jobs: Object.keys(JOBS).filter((k) => ticks[k].checked).map((k) => ({ job: k, options: collect[k]() })), model: model.value || null, daily_budget_usd: budget.valueAsNumber })) { save.textContent = "Saved"; setTimeout(() => { save.textContent = "Save"; }, 2000); }
   }, "primary");
 
   const names = box("row dim", ...(a.secrets.length ? a.secrets.flatMap((n) => [el("code", n), button("Delete", async () => { await act(`/api/agents/${id}/secret-delete`, { name: n }); buildAgent(id); }, "danger")]) : [el("span", "None yet.")]));
@@ -348,11 +436,11 @@ function buildAgent(id) {
     } catch (e) { fail(e.message || "This browser can't seal secrets."); }
   });
   const remove = button("Delete agent…", () => danger({ title: `Delete ${a.name}?`, word: a.name, action: "Delete agent",
-    points: ["It is disconnected at once and can't come back.", "Its job, settings and secrets are deleted.", "Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."],
+    points: ["It is disconnected at once and can't come back.", "Its jobs, settings, history and secrets are deleted.", "Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."],
     run: async () => { if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/"; } }), "danger");
   const end = box("row", remove); end.style.marginTop = "40px";
   $("a-past").after(end); end.id = "a-end";
-  $("a-forms").replaceChildren(el("h2", "Job"), box("card", box("fields", field("Job", job), field("AI model", model), field("Daily AI credit, USD", budget)), extra, save),
+  $("a-forms").replaceChildren(el("h2", "Jobs"), box("card", el("p", "Tick all that this agent should do. The machine's own policy has the last word.", "dim"), jobs, box("fields", field("AI model", model), field("Daily AI credit, USD", budget)), save),
     el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret));
 }
 

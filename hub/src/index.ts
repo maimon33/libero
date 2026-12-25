@@ -2,6 +2,7 @@ import { requireAdmin, type Env } from "./auth";
 import { parseAssignment } from "./assignment";
 import { modelCall } from "./gateway";
 import { MODELS } from "./models";
+import { LATEST } from "./version";
 import { parseChannel } from "./notify";
 import page from "./page.html";
 
@@ -48,9 +49,11 @@ export default {
 
     if (request.method === "GET") {
       if (url.pathname === "/") return html();
-      if (url.pathname === "/api/state") return json({ admin, agent_url: env.AGENT_URL || url.origin, models: Object.keys(MODELS), ...(await hub.state()) });
+      if (url.pathname === "/api/state") return json({ admin, agent_url: env.AGENT_URL || url.origin, latest: LATEST, models: Object.keys(MODELS), ...(await hub.state()) });
       const detail = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
-      if (detail) return json(await hub.history(detail[1]!));
+      if (detail) return json(await hub.history(detail[1]!, Number(url.searchParams.get("days"))));
+      const check = url.pathname.match(/^\/api\/checks\/(\d{1,15})$/);
+      if (check) return json({ check: await hub.check(Number(check[1])) });
       return json({ error: "not found" }, 404);
     }
 
@@ -90,6 +93,15 @@ export default {
       if (id && action === "assignment") {
         const assignment = parseAssignment(body);
         return typeof assignment === "string" ? json({ error: assignment }, 400) : done(await hub.assign(id, assignment, admin));
+      }
+      if (id && action === "mute") {
+        const minutes = body.minutes;
+        if (typeof minutes !== "number" || !(minutes >= 0 && minutes <= 43_200)) return json({ error: "Mute for 30 days at most." }, 400);
+        return done(await hub.mute(id, minutes, admin));
+      }
+      if (id && action === "check") {
+        const result = await hub.runCheck(id, str(body.check), admin);
+        return result.ok ? json(result, 201) : json({ error: result.error }, 409);
       }
       if (id && action === "secret") return done(await hub.putSecret(id, str(body.name), str(body.sealed), admin));
       if (id && action === "secret-delete") return done(await hub.deleteSecret(id, str(body.name), admin));

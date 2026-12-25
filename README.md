@@ -28,11 +28,12 @@ curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/maimon33/libero/main/install.ps1))) https://libero-hub.YOUR-ACCOUNT.workers.dev CODE
 ```
 
-**3. Approve it** on the page if the fingerprints match, and give it a job: system monitor, log watcher, Docker
-watcher or Kubernetes watcher. Windows has only the system monitor for now.
+**3. Approve it** on the page if the fingerprints match, and give it one or more jobs: system monitor, website
+monitor, log watcher, Docker watcher or Kubernetes watcher. Windows has only the first two for now.
 
-These agents only watch and report. They change nothing. You see alerts on the page, and can also get them by Slack,
-Telegram, email or webhook.
+These agents only watch and report. They change nothing. You see alerts and history on the page, and can also get
+alerts by Slack, Telegram, email or webhook. If a machine allows it, you can ask it for read-only checks, such as its
+top processes.
 
 **More:** [hub and agents](docs/hub.md) (security, policy files, GitHub deployment, development) ·
 [ops-agent](docs/ops-agent.md), a separate Telegram and Slack agent in this repo that runs commands you approve

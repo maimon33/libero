@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,7 +17,8 @@ import (
 // config is what this agent pulls from the hub.
 type config struct {
 	Version int             `json:"version"`
-	Job     string          `json:"job"`
+	Jobs    []jobSpec       `json:"jobs"`
+	Job     string          `json:"job"` // from a hub that knows only one job, or a file saved by an older agent
 	Options json.RawMessage `json:"options"`
 	Model   string          `json:"model"` // empty: no AI. The hub enforces the model and the credit.
 	Secrets []struct {
@@ -23,7 +27,23 @@ type config struct {
 	} `json:"secrets"`
 }
 
-// manager runs the assigned job. The job keeps running while the hub is away.
+type jobSpec struct {
+	Job     string          `json:"job"`
+	Options json.RawMessage `json:"options"`
+}
+
+func (c config) all() []jobSpec {
+	if c.Jobs == nil && c.Job != "" && c.Job != "none" {
+		return []jobSpec{{c.Job, c.Options}}
+	}
+	return c.Jobs
+}
+
+func (c config) has(j jobSpec) bool {
+	return slices.ContainsFunc(c.all(), func(o jobSpec) bool { return o.Job == j.Job && string(o.Options) == string(j.Options) })
+}
+
+// manager runs the assigned jobs. They keep running while the hub is away.
 type manager struct {
 	id     identity
 	policy policy
@@ -61,10 +81,14 @@ func (m *manager) apply(ctx context.Context, data []byte) {
 	if m.loaded && cfg.Version == m.cfg.Version {
 		return
 	}
-	jobChanged := m.loaded && (cfg.Job != m.cfg.Job || string(cfg.Options) != string(m.cfg.Options))
 	m.stop()
-	if jobChanged {
-		m.issues.resolveIf(func(*issue) bool { return true })
+	if m.loaded {
+		// Only jobs that changed start over. The others keep their open issues.
+		same := map[string]bool{}
+		for _, j := range cfg.all() {
+			same[j.Job] = m.cfg.has(j)
+		}
+		m.issues.resolveIf(func(i *issue) bool { return !same[jobOf(i.Key)] })
 	}
 	m.cfg, m.loaded = cfg, true
 	if err := writePrivate(m.path, data); err != nil {
@@ -86,16 +110,20 @@ func (m *manager) apply(ctx context.Context, data []byte) {
 	jobCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	m.stop = func() { cancel(); wg.Wait() }
-	work, err := newJob(cfg.Job, cfg.Options, m.policy)
-	switch {
-	case err != nil:
-		m.job = "refused: " + err.Error()
-	case work == nil:
-		m.job = "none"
-	default:
-		m.job = cfg.Job
-		wg.Go(func() { work(jobCtx, m.issues) })
+	var running, refused []string
+	for _, j := range cfg.all() {
+		work, err := newJob(j.Job, j.Options, m.policy)
+		if err != nil {
+			refused = append(refused, "refused: "+err.Error())
+		} else if work != nil {
+			running = append(running, j.Job)
+			wg.Go(func() { work(jobCtx, m.issues) })
+		}
 	}
+	if len(running) > 0 {
+		refused = append([]string{strings.Join(running, ", ")}, refused...)
+	}
+	m.job = cmp.Or(strings.Join(refused, "; "), "none")
 	if cfg.Model != "" && m.policy.Model {
 		wg.Go(func() { m.explainer(jobCtx) })
 	}
@@ -107,7 +135,7 @@ func (m *manager) status() status {
 	s := collect()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s.Job, s.ConfigVersion = m.job, m.cfg.Version
+	s.Job, s.ConfigVersion, s.Checks = m.job, m.cfg.Version, m.policy.checks()
 	return s
 }
 

@@ -1,7 +1,9 @@
 {
-  "jobs": ["system"],
+  "jobs": ["system", "websites"],
+  "checks": [],
   "log_files": [],
   "log_units": [],
+  "private_sites": [],
   "docker": "",
   "model": true
 }

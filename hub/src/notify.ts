@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import { hex } from "./crypto";
 
 /** What can cause an alert. */
-export const KINDS = ["issue", "resolved", "offline", "online", "approval", "credit"] as const;
+export const KINDS = ["issue", "resolved", "offline", "online", "approval", "credit", "restart", "outdated"] as const;
 export type Kind = (typeof KINDS)[number];
 
 export type Channel = {
@@ -61,7 +61,7 @@ export function parseChannel(body: Record<string, unknown>, dev: boolean): { cha
 }
 
 const ICONS: Record<Message["kind"], string> = {
-  issue: "🔴", resolved: "🟢", offline: "⚫", online: "🟢", approval: "🔑", credit: "🟡", test: "👋",
+  issue: "🔴", resolved: "🟢", offline: "⚫", online: "🟢", approval: "🔑", credit: "🟡", restart: "🔄", outdated: "⬆️", test: "👋",
 };
 
 function plain(m: Message): string {

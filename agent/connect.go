@@ -116,6 +116,7 @@ func session(ctx context.Context, m *manager) error {
 
 	// Reading also handles pongs and the hub's close message.
 	configs := make(chan []byte, 1)
+	checks := make(chan []byte, 4)
 	readErr := make(chan error, 1)
 	go func() {
 		for {
@@ -125,15 +126,26 @@ func session(ctx context.Context, m *manager) error {
 				return
 			}
 			var head message
-			if json.Unmarshal(data, &head) == nil && head.V == 1 && head.Type == "config" {
+			if json.Unmarshal(data, &head) != nil || head.V != 1 {
+				continue
+			}
+			switch head.Type {
+			case "config":
 				select {
 				case configs <- data:
 				case <-ctx.Done():
 					return
 				}
+			case "check":
+				select {
+				case checks <- data:
+				default: // too many at once; the page shows that no answer came
+				}
 			}
 		}
 	}()
+
+	go m.answerChecks(ctx, checks, func(v any) error { return send(ctx, conn, v) })
 
 	sent := -1
 	sendIssues := func() error {

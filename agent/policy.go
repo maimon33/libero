@@ -12,18 +12,20 @@ import (
 // policy is this machine's own limit on what the hub may ask for. It belongs to root and the
 // hub can't change it, so a hub that is broken into can't read more than is listed here.
 type policy struct {
-	Jobs     []string `json:"jobs"`      // system, logs, docker, kubernetes
-	LogFiles []string `json:"log_files"` // patterns such as /var/log/nginx/*.log
-	LogUnits []string `json:"log_units"` // systemd services, such as nginx
-	Docker   string   `json:"docker"`    // unix:///var/run/docker.sock or http://127.0.0.1:2375
-	Model    bool     `json:"model"`     // may send issue text to the AI model
+	Jobs         []string `json:"jobs"`          // system, logs, docker, kubernetes, websites
+	Checks       []string `json:"checks"`        // disk, processes, ports, and service and logs for each of log_units
+	LogFiles     []string `json:"log_files"`     // patterns such as /var/log/nginx/*.log
+	LogUnits     []string `json:"log_units"`     // systemd services, such as nginx
+	PrivateSites []string `json:"private_sites"` // hosts on private addresses that the websites job may open
+	Docker       string   `json:"docker"`        // unix:///var/run/docker.sock or http://127.0.0.1:2375
+	Model        bool     `json:"model"`         // may send issue text to the AI model
 }
 
 func loadPolicy(path string) (policy, error) {
 	var p policy
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return policy{Jobs: []string{"system"}, Model: true}, nil
+		return policy{Jobs: []string{"system", "websites"}, Model: true}, nil
 	}
 	if err != nil {
 		return p, err
