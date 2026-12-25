@@ -381,7 +381,7 @@ $("add").onsubmit = async (ev) => {
   if (!r) return;
   const target = pick([["", "Specify target…"], ...Object.entries(TARGETS).map(([k, t]) => [k, t.label])], ""), cmd = el("pre"), note = el("p", "", "dim");
   const helper = box("", cmd, note, copier("Copy command", () => cmd.textContent)); helper.hidden = true;
-  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (t) { cmd.textContent = t.command(location.origin, r.code); note.textContent = t.note; } };
+  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (t) { cmd.textContent = t.command(last.agent_url, r.code); note.textContent = t.note; } };
   const picker = field("Get a command that installs the agent", target); picker.style.cssText = "max-width: 320px; margin: 16px 0 10px";
   const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again.`); intro.style.marginTop = "16px";
   $("code").replaceChildren(intro, box("row", el("code", r.code, "fp"), copier("Copy code", () => r.code)), picker, helper);

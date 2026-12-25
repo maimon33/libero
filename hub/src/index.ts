@@ -7,6 +7,7 @@ import page from "./page.html";
 
 export { Hub } from "./hub";
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MAX_BODY = 16_384;
 
 export default {
@@ -15,11 +16,16 @@ export default {
     // One hub object holds all agents. It is the single writer, so no locking is needed.
     const hub = env.HUB.get(env.HUB.idFromName("main"));
 
-    // Agent routes: authenticated by enrollment code or by the agent's key.
-    if (url.pathname === "/agent/connect") return hub.fetch(request);
+    // Agent routes: authenticated by enrollment code or by the agent's key. Requests that can't be
+    // right are refused here, before they cost the hub anything.
+    if (url.pathname === "/agent/connect" && request.method === "GET") {
+      if (!UUID.test(request.headers.get("X-Libero-Agent") ?? "")) return json({ error: "unknown agent" }, 403);
+      return hub.fetch(request);
+    }
     if (url.pathname === "/agent/enroll" && request.method === "POST") {
       const body = await readJson(request);
       if (!body) return json({ error: "bad request" }, 400);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(str(body.code))) return json({ error: "enrollment refused" }, 403);
       const result = await hub.enroll(url.origin, str(body.code), {
         publicKey: str(body.public_key),
         boxKey: str(body.box_key),
@@ -28,7 +34,13 @@ export default {
       return result.ok ? json({ agent_id: result.agent_id, name: result.name }) : json({ error: result.error }, 403);
     }
 
-    if (url.pathname === "/agent/model" && request.method === "POST") return modelCall(request, env, hub);
+    if (url.pathname === "/agent/model" && request.method === "POST") {
+      if (!UUID.test(request.headers.get("X-Libero-Agent") ?? "")) return json({ error: "unknown agent" }, 403);
+      return modelCall(request, env, hub);
+    }
+
+    // The agents' own address has no login page in front of it, so nothing else exists there.
+    if (url.hostname.endsWith(".workers.dev") || url.origin === env.AGENT_URL) return json({ error: "not found" }, 404);
 
     // Everything else is for a signed-in admin.
     const admin = await requireAdmin(request, env);
@@ -36,7 +48,7 @@ export default {
 
     if (request.method === "GET") {
       if (url.pathname === "/") return html();
-      if (url.pathname === "/api/state") return json({ admin, models: Object.keys(MODELS), ...(await hub.state()) });
+      if (url.pathname === "/api/state") return json({ admin, agent_url: env.AGENT_URL || url.origin, models: Object.keys(MODELS), ...(await hub.state()) });
       const detail = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
       if (detail) return json(await hub.history(detail[1]!));
       return json({ error: "not found" }, 404);

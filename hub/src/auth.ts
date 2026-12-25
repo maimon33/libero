@@ -5,6 +5,8 @@ export interface Env {
   HUB: DurableObjectNamespace<Hub>;
   ACCESS_ISSUER: string;
   ACCESS_AUD: string;
+  /** Where agents connect. Set by the deployment to the workers.dev address. */
+  AGENT_URL?: string;
   DEV_ADMIN?: string;
   /** Worker secret: npx wrangler secret put ANTHROPIC_API_KEY */
   ANTHROPIC_API_KEY?: string;
