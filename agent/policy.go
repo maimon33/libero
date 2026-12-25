@@ -15,7 +15,7 @@ const defaultPolicy = "/etc/libero/policy.json"
 // policy is this machine's own limit on what the hub may ask for. It belongs to root and the
 // hub can't change it, so a hub that is broken into can't read more than is listed here.
 type policy struct {
-	Jobs     []string `json:"jobs"`      // system, logs, docker
+	Jobs     []string `json:"jobs"`      // system, logs, docker, kubernetes
 	LogFiles []string `json:"log_files"` // patterns such as /var/log/nginx/*.log
 	LogUnits []string `json:"log_units"` // systemd services, such as nginx
 	Docker   string   `json:"docker"`    // unix:///var/run/docker.sock or http://127.0.0.1:2375

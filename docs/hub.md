@@ -1,13 +1,14 @@
 # Libero hub
 
-A central place to run and watch your agents. It is separate from the chat-driven ops-agent in `app/`, which
-[README.md](README.md) covers. The two aren't connected yet.
+A central place to run and watch your agents. The short version is in the [README](../README.md). The
+chat-driven [ops-agent](ops-agent.md) in `app/` is separate, and the two aren't connected yet.
 
 - `hub/`: the control plane. A Cloudflare Worker and one Durable Object, with nothing to keep running.
 - `agent/`: `liberod`, a small Go daemon for each machine. It dials out and opens no ports.
 - `deploy/`: the systemd service and install script.
 
-**Works now:** enrolling with fingerprint approval, jobs (system monitor, log watcher, Docker watcher), issues,
+**Works now:** enrolling with fingerprint approval, jobs (system monitor, log watcher, Docker watcher,
+Kubernetes watcher), issues,
 AI explanations with a daily credit for each agent, sealed secrets, and token, spend and latency counts.
 **Not built yet:** running commands, schedules, chat. Agents watch and report. They change nothing.
 
@@ -35,47 +36,61 @@ Approve it on the page, then use **Manage** to give it a job. To try the AI mode
 Tests: `cd agent && go test ./...`, and `cd hub && npm run check && npm test`, which runs the real hub and
 the real agent together with a fake model provider.
 
-## Deploy
+## Deploy the hub
 
-`.github/workflows/deploy.yml` does it: each push to `main` runs every test, deploys the hub and checks that it
-answers and is locked. Pull requests only run the tests. A tag such as `v0.1.0` also publishes the agent as a
-GitHub release.
+### From your computer
 
-Set it up once:
+`setup-hub.sh` asks for a Cloudflare token, a hostname and your email. It then adds the two Access login rules,
+deploys the Worker and checks it from outside. In a clone, run `cd hub && npm ci && node setup.mjs`. Running it
+again updates the hub and keeps the login rules you have. Delete the token afterwards.
 
-1. In Cloudflare Zero Trust, add two self-hosted Access applications:
-   - your hostname, with a policy that allows only your email. Require a passkey or other MFA.
-   - your hostname with the path `agent`, with a **Bypass** policy for everyone. Agents can't use a
-     login page. They prove who they are with their own keys.
+The two rules, if you prefer to add them yourself in Cloudflare Zero Trust:
+
+- your hostname: allow only your email. Turn on MFA too.
+- your hostname with the path `agent`: a **Bypass** policy for everyone. Agents can't use a login page. The hub
+  checks each agent's own key instead.
+
+### From GitHub
+
+`.github/workflows/deploy.yml` tests every push to `main`, deploys the hub, and checks that it answers and is
+locked. Without the settings below it only runs the tests. A tag such as `v0.1.0` publishes the Linux agent as a
+release and the Kubernetes image on GHCR.
+
+1. Run `setup-hub.sh` once. It prints the four variables.
 2. In Cloudflare, create an API token from the **Edit Cloudflare Workers** template, limited to your account and
    your domain.
-3. In GitHub, open Settings, then Environments, and create `production`. Allow only the `main` branch, then add:
+3. In GitHub, open Settings, then Environments, then `production`. Under "Deployment branches and tags", allow only
+   `main`. GitHub may have created this environment already, without that limit. Then add:
 
    | Kind | Name | Value |
    |---|---|---|
    | Secret | `CLOUDFLARE_API_TOKEN` | the token from step 2 |
-   | Secret | `ANTHROPIC_API_KEY` | optional, for AI explanations. Set a spend limit on it at the provider too. |
-   | Variable | `CLOUDFLARE_ACCOUNT_ID` | from the Cloudflare dashboard |
-   | Variable | `HUB_HOST` | such as `libero.example.com`. The domain must be on Cloudflare. |
+   | Secret | `ANTHROPIC_API_KEY` | optional. A key you set earlier stays in place without it. |
+   | Variable | `CLOUDFLARE_ACCOUNT_ID` | printed by the setup |
+   | Variable | `HUB_HOST` | such as `libero.example.com` |
    | Variable | `ACCESS_ISSUER` | `https://<your-team>.cloudflareaccess.com` |
-   | Variable | `ACCESS_AUD` | the audience tag of the first Access application |
+   | Variable | `ACCESS_AUD` | printed by the setup |
 
-4. Merge or push to `main`.
+Pull requests, including those from forks, only run the tests. They get no secrets and can't deploy. Keep the two
+secrets in the environment, not in the repository's own secrets, because any branch can use those.
 
 The workflow never touches your servers, so GitHub holds no way into them. You update agents yourself.
 
-## Add a machine
+## Add an agent
 
-Build it with `./deploy/build.sh`, or download `libero-agent-linux-amd64.tar.gz` from a release into `dist/` and
-unpack it there. To check a download, run `sha256sum --check --ignore-missing SHA256SUMS`.
+Run the installer from the [README](../README.md), and compare the fingerprint before you approve it. An agent that
+isn't approved within 24 hours is removed. On Linux, run the same line again to update.
 
-```bash
-scp -r dist/linux-amd64 server:libero && ssh -t server sudo sh libero/install.sh
-```
+### Kubernetes
 
-Create a code on the page and run the command it shows on the machine. It prints a fingerprint. Run
-`sudo systemctl start liberod`, check that the page shows the same fingerprint, and approve it. An agent
-that isn't approved within 24 hours is removed.
+One agent watches the whole cluster, or the namespaces you choose, for pods that crash, run out of memory, can't
+pull an image, can't start or can't be scheduled, and for nodes in trouble. Copies of the same workload make one issue.
+
+- It may only list pods and nodes. It can't read logs or your secrets, and it can't change anything.
+- Its identity is in the Secret `libero/liberod-identity`, so it survives a new pod. Anyone who can read that Secret
+  can act as the agent, so limit who can read Secrets in the `libero` namespace.
+- To update, run the installer again and leave the code empty. To remove it, run `kubectl delete namespace libero`
+  and `kubectl delete clusterrole,clusterrolebinding liberod`, then revoke it on the page.
 
 ### What the machine allows
 

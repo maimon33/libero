@@ -63,7 +63,7 @@ const row = (...cells) => { const tr = el("tr"); tr.append(...cells.map((c) => c
 const head = (...names) => { const tr = el("tr"); tr.append(...names.map((n) => el("th", n))); return tr; };
 const pct = (a, b) => a == null || !b ? "–" : Math.round(100 * a / b) + "%";
 const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "revoked", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "issue.dismissed": "dismissed an issue on" };
-const JOBS = { none: "No job", system: "System monitor", logs: "Log watcher", docker: "Docker watcher" };
+const JOBS = { none: "No job", system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher" };
 let confirming = null, last = null;
 const usd = (n) => "$" + (n && n < 0.1 ? n.toFixed(4) : n.toFixed(2));
 const button = (text, act, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = act; return b; };
@@ -180,13 +180,14 @@ function openPanel(id) {
   const job = pick(Object.entries(JOBS), plan.job), model = pick([["", "None"], ...last.models.map((m) => [m, m])], plan.model || "");
   const budget = input(plan.daily_budget_usd || 0.25, "number");
   const f = { disk: input(o.disk_pct ?? 90, "number"), mem: input(o.mem_pct ?? 90, "number"), load: input(o.load_per_cpu ?? 2, "number"),
-    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers) };
+    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces) };
   const groups = {
     system: [field("Disk limit, %", f.disk), field("Memory limit, %", f.mem), field("Load limit per CPU", f.load)],
     logs: [field("Log files, one per line", f.files), field("Services (journal), one per line", f.units), field("Patterns, one per line. Empty: common error words", f.patterns)],
-    docker: [field("Containers, one per line. Empty: all", f.containers)] };
+    docker: [field("Containers, one per line. Empty: all", f.containers)],
+    kubernetes: [field("Namespaces, one per line. Empty: all, and nodes", f.namespaces)] };
   const collect = { none: () => ({}), system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
-    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }) };
+    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }) };
   const extra = el("div", null, "fields"), main = el("div", null, "fields");
   main.append(field("Job", job), field("AI model", model), field("Daily credit, USD", budget));
   job.onchange = () => extra.replaceChildren(...(groups[job.value] || [])); job.onchange();

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Installs or updates the Libero agent on a Linux machine with systemd.
+#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- https://your-hub
+set -eu
+
+main() {
+  hub="${1:-}"
+  from="${LIBERO_RELEASE:-https://github.com/maimon33/libero/releases/latest/download}"
+  [ "$(id -u)" = 0 ] || die "run this with sudo"
+  [ "$(uname -s)" = Linux ] || die "this installer is for Linux; for Kubernetes use install-k8s.sh"
+  command -v systemctl >/dev/null || die "this installer needs systemd"
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) die "no build for $(uname -m)" ;;
+  esac
+  enrolled=/var/lib/libero/agent.json
+  [ -f "$enrolled" ] || [ -n "$hub" ] || die "give the address of your hub, such as https://libero.example.com"
+
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  file="libero-agent-linux-$arch.tar.gz"
+  echo "Downloading $file"
+  curl -fsSL -o "$file" "$from/$file"
+  curl -fsSL -o SHA256SUMS "$from/SHA256SUMS"
+  grep " $file\$" SHA256SUMS >sum || die "the release has no checksum for $file"
+  sha256sum -c sum >/dev/null || die "the download is damaged"
+  tar -xzf "$file"
+
+  "linux-$arch/install.sh"
+  [ -f "$enrolled" ] && return
+  # The code is typed, never an argument: other users can see arguments. stdin is this script, so ask the terminal.
+  runuser -u libero -- /usr/local/bin/liberod enroll --hub "$hub" </dev/tty
+  systemctl start liberod
+  echo "Running. Check that the page shows the same fingerprint, then approve it."
+}
+
+die() {
+  echo "error: $1" >&2
+  exit 1
+}
+
+# Last line, so a download that stops halfway runs nothing.
+main "$@"

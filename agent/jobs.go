@@ -32,6 +32,8 @@ func newJob(name string, options json.RawMessage, p policy) (jobFunc, error) {
 		return logsJob(options, p)
 	case "docker":
 		return dockerJob(options, p)
+	case "kubernetes":
+		return kubernetesJob(options)
 	}
 	return nil, fmt.Errorf("this agent has no %s job; update liberod", name)
 }

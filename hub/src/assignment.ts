@@ -2,7 +2,7 @@ import { MODELS } from "./models";
 
 /** What an agent is in charge of, and what it may spend. Set on the page, pulled by the agent. */
 export type Assignment = {
-  job: "none" | "system" | "logs" | "docker";
+  job: "none" | "system" | "logs" | "docker" | "kubernetes";
   options: Record<string, number | string[]>;
   model: string | null;
   daily_budget_usd: number;
@@ -45,6 +45,11 @@ export function parseAssignment(body: Record<string, unknown>): Assignment | str
       const containers = list(options.containers, 50, /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/);
       if (!containers) return "Container names are not valid, or there are more than 50.";
       return { job: "docker", options: { containers }, ...base };
+    }
+    case "kubernetes": {
+      const namespaces = list(options.namespaces, 20, /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/);
+      if (!namespaces) return "Namespaces are not valid, or there are more than 20.";
+      return { job: "kubernetes", options: { namespaces }, ...base };
     }
     default:
       return "Unknown job.";

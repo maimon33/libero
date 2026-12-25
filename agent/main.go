@@ -49,7 +49,16 @@ func main() {
 		code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		err = enroll(ctx, *hub, strings.TrimSpace(code), *state)
 	case "run":
-		err = run(ctx, *state, *policyPath)
+		// Set in the Kubernetes manifest, where the identity is kept in a Secret.
+		if secret := os.Getenv("LIBERO_K8S_SECRET"); secret != "" {
+			var k *kube
+			if k, err = inCluster(); err == nil {
+				err = k.kubeIdentity(ctx, os.Getenv("LIBERO_HUB"), secret, *state)
+			}
+		}
+		if err == nil {
+			err = run(ctx, *state, *policyPath)
+		}
 	case "fingerprint":
 		var id identity
 		if id, err = loadIdentity(*state); err == nil {
