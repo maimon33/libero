@@ -1,0 +1,111 @@
+import { requireAdmin, type Env } from "./auth";
+import { parseAssignment } from "./assignment";
+import { modelCall } from "./gateway";
+import { MODELS } from "./models";
+import page from "./page.html";
+
+export { Hub } from "./hub";
+
+const MAX_BODY = 16_384;
+
+export default {
+  async fetch(request, env): Promise<Response> {
+    const url = new URL(request.url);
+    // One hub object holds all agents. It is the single writer, so no locking is needed.
+    const hub = env.HUB.get(env.HUB.idFromName("main"));
+
+    // Agent routes: authenticated by enrollment code or by the agent's key.
+    if (url.pathname === "/agent/connect") return hub.fetch(request);
+    if (url.pathname === "/agent/enroll" && request.method === "POST") {
+      const body = await readJson(request);
+      if (!body) return json({ error: "bad request" }, 400);
+      const result = await hub.enroll(url.origin, str(body.code), {
+        publicKey: str(body.public_key),
+        boxKey: str(body.box_key),
+        signature: str(body.signature),
+      });
+      return result.ok ? json({ agent_id: result.agent_id, name: result.name }) : json({ error: result.error }, 403);
+    }
+
+    if (url.pathname === "/agent/model" && request.method === "POST") return modelCall(request, env, hub);
+
+    // Everything else is for a signed-in admin.
+    const admin = await requireAdmin(request, env);
+    if (!admin) return json({ error: "sign in required" }, 403);
+
+    if (request.method === "GET") {
+      if (url.pathname === "/") return html();
+      if (url.pathname === "/api/state") return json({ admin, models: Object.keys(MODELS), ...(await hub.state()) });
+      return json({ error: "not found" }, 404);
+    }
+
+    if (request.method === "POST") {
+      // Stops another website from using the admin's login cookie.
+      if (request.headers.get("Origin") !== url.origin) return json({ error: "bad origin" }, 403);
+      const body = await readJson(request);
+      if (!body) return json({ error: "bad request" }, 400);
+
+      if (url.pathname === "/api/enrollments") {
+        const name = str(body.name).trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(name)) {
+          return json({ error: "Use letters, digits, dots, dashes or underscores (63 at most)." }, 400);
+        }
+        const result = await hub.createEnrollment(name, admin);
+        return result.ok ? json(result, 201) : json({ error: result.error }, 409);
+      }
+      const done = (error: string | null) => (error ? json({ error }, 409) : json({ ok: true }));
+      const issue = url.pathname.match(/^\/api\/issues\/(\d{1,15})\/dismiss$/);
+      if (issue) return done(await hub.dismissIssue(Number(issue[1]), admin));
+
+      const [, id, action] = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/([a-z-]+)$/) ?? [];
+      if (id && action === "approve") return done(await hub.approve(id, str(body.fingerprint), admin));
+      if (id && action === "revoke") return done(await hub.revoke(id, admin));
+      if (id && action === "assignment") {
+        const assignment = parseAssignment(body);
+        return typeof assignment === "string" ? json({ error: assignment }, 400) : done(await hub.assign(id, assignment, admin));
+      }
+      if (id && action === "secret") return done(await hub.putSecret(id, str(body.name), str(body.sealed), admin));
+      if (id && action === "secret-delete") return done(await hub.deleteSecret(id, str(body.name), admin));
+      return json({ error: "not found" }, 404);
+    }
+    return json({ error: "method not allowed" }, 405);
+  },
+} satisfies ExportedHandler<Env>;
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+  if (!request.headers.get("Content-Type")?.startsWith("application/json")) return null;
+  if (Number(request.headers.get("Content-Length") ?? MAX_BODY + 1) > MAX_BODY) return null;
+  try {
+    const value = await request.json();
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function json(value: unknown, status = 200): Response {
+  return Response.json(value, {
+    status,
+    headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+  });
+}
+
+function html(): Response {
+  const nonce = crypto.randomUUID();
+  return new Response(page.replaceAll("__NONCE__", nonce), {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Strict-Transport-Security": "max-age=31536000",
+      "Content-Security-Policy":
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    },
+  });
+}

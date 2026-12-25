@@ -17,6 +17,8 @@ agent:  🚨 unhealthy pods: web/api-7d9f  0/1  CrashLoopBackOff
 
 **Safety:** read-only commands (`df`, `ps`, `journalctl`, `systemctl status`, `kubectl get/logs/top`, `Get-Service`...) run right away. **Anything else waits for an allowed user to answer "yes" in chat.** Alert investigations are read-only.
 
+**Also in this repo:** the [Libero hub](HUB.md), a central page for managing agents, and `liberod`, a small monitoring agent. They live in `hub/`, `agent/` and `deploy/`, and aren't connected to ops-agent yet.
+
 ## Layout
 
 ```

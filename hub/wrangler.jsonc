@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "libero-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  // The deploy workflow adds the hostname and the two Access values from the repository's variables.
+  // These keep the hub off workers.dev, so your own hostname is the only way in.
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    // From Cloudflare Zero Trust. While these are empty, the page and API refuse everyone.
+    "ACCESS_ISSUER": "", // https://<your-team>.cloudflareaccess.com
+    "ACCESS_AUD": "" // the Access application's audience tag
+  }
+}
