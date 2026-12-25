@@ -65,6 +65,12 @@ Runs everything on GitHub, so you need nothing on your computer.
 
 To also deploy on every push to `main`, for example after you sync your fork, add the variable `HUB_HOST`.
 
+### If agents get "Just a moment..."
+
+That is Cloudflare's bot protection. It gives a browser puzzle to every program, agents included. On the Free plan this
+is usually **Bot Fight Mode**, which covers the whole domain, and no rule can skip it. Turn it off for that domain
+under Security, or put the hub on another domain.
+
 ### The workflow
 
 `.github/workflows/deploy.yml` tests every push to `main`, deploys the hub, and checks that it answers and is locked.
@@ -100,6 +106,15 @@ The workflow never touches your servers, so GitHub holds no way into them. You u
 
 Run the installer from the [README](../README.md), and compare the fingerprint before you approve it. An agent that
 isn't approved within 24 hours is removed. On Linux, run the same line again to update.
+
+The code can also be left out of the line. The installer then asks for it.
+
+### Windows
+
+The agent runs from Task Scheduler as Local Service, an account with few rights. The program and `policy.json` are in
+`C:\Program Files\Libero`, and its key is in `C:\ProgramData\Libero`. It has only the system monitor for now. Windows
+gives no load average, so it watches memory and disk. To remove it, run
+`Unregister-ScheduledTask liberod`, delete both folders, and revoke it on the page.
 
 ### Kubernetes
 

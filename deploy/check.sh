@@ -21,7 +21,7 @@ if [[ "$reply" != *"enrollment refused"* ]]; then
   grep -iE '^(HTTP/|location:|server:|cf-mitigated:|content-type:|www-authenticate:)' "$head" | tr -d '\r' | cut -c1-200 || true
   echo "$reply" | tr -s '[:space:]' ' ' | cut -c1-400
   if grep -qi '^cf-mitigated:' "$head"; then
-    fail "Cloudflare's bot protection stops requests to /agent, so agents can't connect. Add a rule for this hostname that skips it."
+    fail "Cloudflare's bot protection stops requests to /agent, so agents can't connect. On the Free plan, rules can't skip Bot Fight Mode: turn it off for the domain, or use another domain. See docs/hub.md."
   elif grep -qiE '^location:.*cloudflareaccess\.com' "$head"; then
     fail "Agents are sent to the login page. The Access application for the path 'agent' needs a Bypass policy for everyone."
   fi

@@ -1,10 +1,11 @@
 #!/bin/sh
 # Installs or updates the Libero agent on a Linux machine with systemd.
-#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- https://your-hub
+#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- https://your-hub [code]
 set -eu
 
 main() {
   hub="${1:-}"
+  code="${2:-}" # from the page. It works once, and the agent still needs your approval.
   from="${LIBERO_RELEASE:-https://github.com/maimon33/libero/releases/latest/download}"
   [ "$(id -u)" = 0 ] || die "run this with sudo"
   [ "$(uname -s)" = Linux ] || die "this installer is for Linux; for Kubernetes use install-k8s.sh"
@@ -30,8 +31,12 @@ main() {
 
   "linux-$arch/install.sh"
   [ -f "$enrolled" ] && return
-  # The code is typed, never an argument: other users can see arguments. stdin is this script, so ask the terminal.
-  runuser -u libero -- /usr/local/bin/liberod enroll --hub "$hub" </dev/tty
+  if [ -n "$code" ]; then
+    echo "$code" | runuser -u libero -- /usr/local/bin/liberod enroll --hub "$hub"
+  else
+    # stdin is this script, so ask the terminal.
+    runuser -u libero -- /usr/local/bin/liberod enroll --hub "$hub" </dev/tty
+  fi
   systemctl start liberod
   echo "Running. Check that the page shows the same fingerprint, then approve it."
 }

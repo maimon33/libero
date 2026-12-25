@@ -1,10 +1,11 @@
 #!/bin/sh
 # Installs or updates the Libero agent in the cluster that kubectl points to.
-#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh | sh -s -- https://your-hub
+#   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh | sh -s -- https://your-hub [code]
 set -eu
 
 main() {
   hub="${1:-}"
+  code="${2:-}" # from the page. It works once, and the agent still needs your approval.
   from="${LIBERO_RELEASE:-https://github.com/maimon33/libero/releases/latest/download}"
   command -v kubectl >/dev/null || die "kubectl is not installed"
   echo "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' || die "give the address of your hub, such as https://libero.example.com"
@@ -12,8 +13,10 @@ main() {
   printf 'Install into the cluster "%s"? [y/N] ' "$(kubectl config current-context)" >/dev/tty
   read -r answer </dev/tty
   case "$answer" in y | Y | yes) ;; *) die "stopped" ;; esac
-  printf 'Enrollment code from the page (empty to keep the current identity): ' >/dev/tty
-  read -r code </dev/tty
+  if [ -z "$code" ]; then
+    printf 'Enrollment code from the page (empty to keep the current identity): ' >/dev/tty
+    read -r code </dev/tty
+  fi
 
   manifest=$(curl -fsSL "$from/liberod-k8s.yaml" | sed "s|__HUB__|$hub|")
   kubectl get namespace libero >/dev/null 2>&1 || kubectl create namespace libero

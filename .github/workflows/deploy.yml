@@ -62,8 +62,32 @@ jobs:
           npm run check
           npm test
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install the agent as the page says
+        shell: bash
+        run: |
+          (cd agent && go vet .)
+          ./deploy/build.sh
+          cd hub
+          npm ci
+          node test/windows.mjs
+
   hub:
-    needs: test
+    needs: [test, windows]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.hub)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -146,7 +170,7 @@ jobs:
         run: ./deploy/check.sh "$HUB_HOST" "$ACCESS_ISSUER"
 
   agent:
-    needs: test
+    needs: [test, windows]
     if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.release != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -173,10 +197,11 @@ jobs:
           cd dist
           for arch in amd64 arm64; do
             tar --owner=0 --group=0 -czf "libero-agent-linux-$arch.tar.gz" "linux-$arch"
+            zip -qr "libero-agent-windows-$arch.zip" "windows-$arch"
           done
           sed "s|ghcr.io/maimon33/liberod:latest|$IMAGE:$VERSION|" ../deploy/k8s/liberod.yaml > liberod-k8s.yaml
           grep -q "image: $IMAGE:$VERSION" liberod-k8s.yaml
-          sha256sum ./*.tar.gz ./*.yaml | sed 's# \./# #' > SHA256SUMS
+          sha256sum ./*.tar.gz ./*.zip ./*.yaml | sed 's# \./# #' > SHA256SUMS
           cat SHA256SUMS
       - name: Kubernetes image
         env:
@@ -190,4 +215,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$VERSION" dist/*.tar.gz dist/liberod-k8s.yaml dist/SHA256SUMS --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"
+        run: gh release create "$VERSION" dist/*.tar.gz dist/*.zip dist/liberod-k8s.yaml dist/SHA256SUMS --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"

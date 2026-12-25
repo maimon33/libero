@@ -126,6 +126,9 @@ func enroll(ctx context.Context, rawHub, code, dir string) error {
 	if err := tmp.Sync(); err != nil {
 		return err
 	}
+	if err := tmp.Close(); err != nil { // Windows can't rename an open file
+		return err
+	}
 	if err := os.Rename(tmp.Name(), identityPath(dir)); err != nil {
 		return err
 	}
@@ -148,8 +151,8 @@ func loadIdentity(dir string) (identity, error) {
 	if err != nil {
 		return id, err
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return id, fmt.Errorf("%s can be read by other users; run: chmod 600 %s", path, path)
+	if err := checkPrivate(path, info); err != nil {
+		return id, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

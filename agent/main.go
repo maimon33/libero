@@ -33,7 +33,7 @@ func main() {
 		os.Exit(2)
 	}
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
-	state := flags.String("state", "/var/lib/libero", "directory holding this agent's key")
+	state := flags.String("state", defaultState, "directory holding this agent's key")
 	hub := flags.String("hub", "", "hub address, such as https://libero.example.com")
 	policyPath := flags.String("policy", defaultPolicy, "what this machine allows the hub to ask for")
 	flags.Parse(os.Args[2:])
