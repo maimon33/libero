@@ -26,6 +26,7 @@ p { margin: 0 0 8px; } .dim { color: var(--dim); } .small { font-size: 13px; }
 .stack { display: grid; gap: 10px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
 .card > :last-child { margin-bottom: 0; } .card > h3:first-child, .card > .fields:first-child { margin-top: 0; }
+#addopen { font-size: 20px; line-height: 1; width: 38px; height: 38px; padding: 0; } #addbox { margin-bottom: 12px; }
 .head { margin: 32px 0 12px; } .head h2 { margin: 0 auto 0 0; }
 .need { border-left: 4px solid var(--bad); border-radius: 4px 12px 12px 4px; } .need.ask { border-left-color: var(--warn); }
 .detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
@@ -64,9 +65,9 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <h1 id="headline">Loading…</h1>
     <p id="summary" class="dim"></p>
     <div id="needs" class="stack"></div>
-    <div class="row head"><h2 class="grow">Agents</h2><button id="addopen" type="button">Add an agent</button></div>
+    <div class="row head"><h2 class="grow">Agents</h2><button id="addopen" type="button" aria-label="Add an agent" title="Add an agent">+</button></div>
     <div id="addbox" class="card" hidden>
-      <form id="add" class="row"><input id="name" aria-label="Agent name" placeholder="Name, such as web-1" maxlength="63" required autocomplete="off"><button class="primary">Create code</button></form>
+      <form id="add" class="row"><input id="name" aria-label="Agent name" placeholder="Name, such as web-1" maxlength="63" required autocomplete="off"><button class="primary">Create code</button><button id="addclose" type="button">Dismiss</button></form>
       <div id="code" hidden></div>
     </div>
     <div id="agents" class="agents"></div>
@@ -220,8 +221,9 @@ async function drawHome() {
     ...silent.map((a) => box("card need", box("row", box("grow", link("#/agent/" + a.id, a.name), document.createTextNode(" stopped reporting")), el("span", "last heard " + ago(s.now - a.last_seen), "dim small")))),
     ...s.issues.map((x) => issueCard(x, true)));
   $("needs").style.marginTop = needs ? "20px" : 0;
-  if (!s.agents.length) $("addbox").hidden = false;
-  $("addopen").hidden = !$("addbox").hidden;
+  // The code was used: its agent is in the list now, so the box has done its job.
+  if (waitingFor && s.agents.some((a) => a.name === waitingFor.name && a.created_at >= waitingFor.since)) closeAdd();
+  drawAdd();
   $("agents").replaceChildren(...active.map((a) => {
     const st = a.status || {}, n = s.issues.filter((x) => x.agent_id === a.id).length, plan = a.assignment;
     const card = link("#/agent/" + a.id); card.className = "card";
@@ -374,7 +376,18 @@ function drawSettings() {
 }
 
 // ---- Add an agent ----
-$("addopen").onclick = () => { $("addbox").hidden = false; $("addopen").hidden = true; $("name").focus(); };
+// Before the first agent the form is simply there. After that it hides behind the plus sign.
+let adding = false, waitingFor = null;
+function drawAdd() {
+  const first = !last.agents.length, code = !$("code").hidden;
+  $("addbox").hidden = !(first || adding);
+  $("addopen").hidden = first || adding;
+  $("add").hidden = code;
+  $("addclose").hidden = first;
+}
+function closeAdd() { adding = false; waitingFor = null; $("code").hidden = true; $("code").replaceChildren(); $("name").value = ""; drawAdd(); }
+$("addopen").onclick = () => { adding = true; drawAdd(); $("name").focus(); };
+$("addclose").onclick = closeAdd;
 $("add").onsubmit = async (ev) => {
   ev.preventDefault();
   const name = $("name").value, r = await act("/api/enrollments", { name });
@@ -383,9 +396,11 @@ $("add").onsubmit = async (ev) => {
   const helper = box("", cmd, note, copier("Copy command", () => cmd.textContent)); helper.hidden = true;
   target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (t) { cmd.textContent = t.command(last.agent_url, r.code); note.textContent = t.note; } };
   const picker = field("Get a command that installs the agent", target); picker.style.cssText = "max-width: 320px; margin: 16px 0 10px";
-  const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again.`); intro.style.marginTop = "16px";
-  $("code").replaceChildren(intro, box("row", el("code", r.code, "fp"), copier("Copy code", () => r.code)), el("p", `Agents connect to ${last.agent_url}`, "dim small"), picker, helper);
+  const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again. This closes when the agent registers.`);
+  intro.className = "grow";
+  $("code").replaceChildren(box("row", intro, button("Dismiss", closeAdd)), box("row", el("code", r.code, "fp"), copier("Copy code", () => r.code)), el("p", `Agents connect to ${last.agent_url}`, "dim small"), picker, helper);
   $("code").hidden = false; $("name").value = "";
+  adding = true; waitingFor = { name, since: r.expires_at - 15 * 60_000 }; drawAdd();
 };
 
 addEventListener("hashchange", () => { editing = null; open(); });
