@@ -37,7 +37,7 @@ textarea { min-height: 76px; font-family: ui-monospace, monospace; font-size: 13
 .detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
 #panel h3 { font-size: 15px; margin: 18px 0 6px; } [hidden] { display: none !important; }
 pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
-#error { color: var(--bad); margin: 0; } #code { margin-top: 12px; }
+#error { color: var(--bad); margin: 0; } #code { margin-top: 12px; } #code label { max-width: 320px; margin: 16px 0 10px; }
 </style>
 </head>
 <body>
@@ -64,6 +64,12 @@ const head = (...names) => { const tr = el("tr"); tr.append(...names.map((n) => 
 const pct = (a, b) => a == null || !b ? "–" : Math.round(100 * a / b) + "%";
 const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "revoked", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "issue.dismissed": "dismissed an issue on" };
 const JOBS = { none: "No job", system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher" };
+const RAW = "https://raw.githubusercontent.com/maimon33/libero/main/";
+const TARGETS = {
+  linux: { label: "Linux", note: "Run it in a terminal on the server. Needs systemd and sudo.", command: (hub, code) => `curl -fsSL ${RAW}install.sh | sudo sh -s -- ${hub} ${code}` },
+  windows: { label: "Windows", note: "Run it in PowerShell as administrator.", command: (hub, code) => `& ([scriptblock]::Create((irm ${RAW}install.ps1))) ${hub} ${code}` },
+  k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
+};
 let confirming = null, last = null;
 const usd = (n) => "$" + (n && n < 0.1 ? n.toFixed(4) : n.toFixed(2));
 const button = (text, act, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = act; return b; };
@@ -226,12 +232,21 @@ $("add").onsubmit = async (ev) => {
   ev.preventDefault();
   try {
     const r = await call("/api/enrollments", { name: $("name").value });
-    const cmd = `sudo -u libero liberod enroll --hub ${location.origin}`;
-    const copy = el("button", "Copy code"); copy.type = "button";
-    copy.onclick = async () => { await navigator.clipboard.writeText(r.code); copy.textContent = "Copied"; };
+    const name = $("name").value;
+    const copyBtn = (label, text) => { const b = button(label, async () => { await navigator.clipboard.writeText(text()); b.textContent = "Copied"; setTimeout(() => { b.textContent = label; }, 2000); }); return b; };
+    const codeRow = el("div", null, "row");
+    codeRow.append(el("code", r.code, "fp"), copyBtn("Copy code", () => r.code));
+
+    const target = el("select"), cmd = el("pre"), note = el("p", "", "dim"), helper = el("div");
+    for (const [v, text] of [["", "Specify target…"], ...Object.entries(TARGETS).map(([k, t]) => [k, t.label])]) { const o = el("option", text); o.value = v; target.append(o); }
+    const label = el("label", "Get a command that installs the agent"); label.append(target);
+    helper.append(cmd, note, copyBtn("Copy command", () => cmd.textContent)); helper.hidden = true;
+    target.onchange = () => {
+      const t = TARGETS[target.value]; helper.hidden = !t; if (!t) return;
+      cmd.textContent = t.command(location.origin, r.code); note.textContent = t.note;
+    };
     $("code").replaceChildren(
-      el("p", `Run this on ${$("name").value}, then paste the code when asked:`), el("pre", cmd), el("pre", r.code),
-      el("p", `Works once, until ${new Date(r.expires_at).toLocaleTimeString()}. It won't be shown again.`, "dim"), copy);
+      el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again.`), codeRow, label, helper);
     $("code").hidden = false; $("name").value = ""; fail("");
   } catch (e) { fail(e.message); }
   refresh();

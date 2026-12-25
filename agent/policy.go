@@ -7,10 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 )
-
-const defaultPolicy = "/etc/libero/policy.json"
 
 // policy is this machine's own limit on what the hub may ask for. It belongs to root and the
 // hub can't change it, so a hub that is broken into can't read more than is listed here.
@@ -31,12 +28,8 @@ func loadPolicy(path string) (policy, error) {
 	if err != nil {
 		return p, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if path == defaultPolicy && (!ok || st.Uid != 0) {
-		return p, fmt.Errorf("%s must belong to root", path)
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return p, fmt.Errorf("%s can be changed by other users; run: chmod 644 %s", path, path)
+	if err := checkPolicyFile(path, info); err != nil {
+		return p, err
 	}
 	f, err := os.Open(path)
 	if err != nil {

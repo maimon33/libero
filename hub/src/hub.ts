@@ -81,7 +81,10 @@ export class Hub extends DurableObject<Env> {
   // ---- Admin ----
 
   async createEnrollment(name: string, actor: string) {
-    const code = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    // It becomes an argument of the install command, so it must not look like an option.
+    let code: string;
+    do code = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    while (code.startsWith("-"));
     const hash = b64url(await sha256(code));
     const now = Date.now();
     this.tidy(now);

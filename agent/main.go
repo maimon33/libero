@@ -33,7 +33,7 @@ func main() {
 		os.Exit(2)
 	}
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
-	state := flags.String("state", "/var/lib/libero", "directory holding this agent's key")
+	state := flags.String("state", defaultState, "directory holding this agent's key")
 	hub := flags.String("hub", "", "hub address, such as https://libero.example.com")
 	policyPath := flags.String("policy", defaultPolicy, "what this machine allows the hub to ask for")
 	flags.Parse(os.Args[2:])
@@ -47,6 +47,7 @@ func main() {
 		// Read from stdin, because arguments are visible to every user in the process list.
 		fmt.Fprint(os.Stderr, "Enrollment code: ")
 		code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		code = strings.TrimPrefix(code, "\ufeff") // PowerShell may put a byte order mark in front
 		err = enroll(ctx, *hub, strings.TrimSpace(code), *state)
 	case "run":
 		// Set in the Kubernetes manifest, where the identity is kept in a Secret.

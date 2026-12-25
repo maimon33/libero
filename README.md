@@ -12,20 +12,23 @@ curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/setup-hub.sh |
 Or [fork this repo](https://github.com/maimon33/libero/fork) and let GitHub run it on your own Cloudflare account,
 with nothing to install: [how](docs/hub.md#from-your-own-fork).
 
-**2. Add an agent.** Create a code on the page, then run this on a Linux server:
+**2. Add an agent.** On the page, choose **Create code**, then **Specify target**. It gives you one line to run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- https://libero.example.com
+# Linux
+curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- https://libero.example.com CODE
+
+# Kubernetes
+curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh | sh -s -- https://libero.example.com CODE
 ```
 
-Or in a Kubernetes cluster:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh | sh -s -- https://libero.example.com
+```powershell
+# Windows, in PowerShell as administrator
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/maimon33/libero/main/install.ps1))) https://libero.example.com CODE
 ```
 
 **3. Approve it** on the page if the fingerprints match, and give it a job: system monitor, log watcher, Docker
-watcher or Kubernetes watcher.
+watcher or Kubernetes watcher. Windows has only the system monitor for now.
 
 These agents only watch and report. They change nothing.
 

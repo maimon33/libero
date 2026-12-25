@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,9 @@ func newJob(name string, options json.RawMessage, p policy) (jobFunc, error) {
 	}
 	if !p.allowsJob(name) {
 		return nil, fmt.Errorf("this machine's policy does not allow the %s job", name)
+	}
+	if runtime.GOOS == "windows" && name != "system" {
+		return nil, fmt.Errorf("the %s job is not available on Windows yet", name)
 	}
 	switch name {
 	case "system":
