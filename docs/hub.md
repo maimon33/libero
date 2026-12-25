@@ -50,29 +50,49 @@ The two rules, if you prefer to add them yourself in Cloudflare Zero Trust:
 - your hostname with the path `agent`: a **Bypass** policy for everyone. Agents can't use a login page. The hub
   checks each agent's own key instead.
 
-### From GitHub
+### From your own fork
 
-`.github/workflows/deploy.yml` tests every push to `main`, deploys the hub, and checks that it answers and is
-locked. Without the settings below it only runs the tests. A tag such as `v0.1.0` publishes the Linux agent as a
-release and the Kubernetes image on GHCR.
+Runs everything on GitHub, so you need nothing on your computer.
 
-1. Run `setup-hub.sh` once. It prints the four variables.
-2. In Cloudflare, create an API token from the **Edit Cloudflare Workers** template, limited to your account and
-   your domain.
-3. In GitHub, open Settings, then Environments, then `production`. Under "Deployment branches and tags", allow only
-   `main`. GitHub may have created this environment already, without that limit. Then add:
+1. [Fork the repo](https://github.com/maimon33/libero/fork). In your fork, open **Actions** and turn workflows on.
+2. In Cloudflare, add your domain, and open [Zero Trust](https://one.dash.cloudflare.com) once to pick a team name and
+   the Free plan. Then [create a token](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=Libero%20setup).
+   The link fills in the permissions.
+3. In your fork, open **Settings**, **Environments**, and create `production`. Under "Deployment branches and tags",
+   allow only `main`. Add the secrets `CLOUDFLARE_API_TOKEN` and `ADMIN_EMAIL`, the one email that may open the page.
+   Add `ANTHROPIC_API_KEY` too if you want AI explanations.
+4. Open **Actions**, **Test and deploy**, **Run workflow**. Enter the hub's address, such as `libero.example.com`.
 
-   | Kind | Name | Value |
-   |---|---|---|
-   | Secret | `CLOUDFLARE_API_TOKEN` | the token from step 2 |
-   | Secret | `ANTHROPIC_API_KEY` | optional. A key you set earlier stays in place without it. |
-   | Variable | `CLOUDFLARE_ACCOUNT_ID` | printed by the setup |
-   | Variable | `HUB_HOST` | such as `libero.example.com` |
-   | Variable | `ACCESS_ISSUER` | `https://<your-team>.cloudflareaccess.com` |
-   | Variable | `ACCESS_AUD` | printed by the setup |
+To also deploy on every push to `main`, for example after you sync your fork, add the variable `HUB_HOST`.
 
-Pull requests, including those from forks, only run the tests. They get no secrets and can't deploy. Keep the two
-secrets in the environment, not in the repository's own secrets, because any branch can use those.
+### The workflow
+
+`.github/workflows/deploy.yml` tests every push to `main`, deploys the hub, and checks that it answers and is locked.
+Without settings it only runs the tests. The **Run workflow** form has three inputs:
+
+| Input | What it does |
+|---|---|
+| Deploy the hub | On by default. Turn it off to only test or release. |
+| Address of the hub | Overrides `HUB_HOST` for this run. |
+| Release | Publishes the agents as this version, such as `v0.1.0`: Linux builds, and the Kubernetes image on GHCR. Pushing a tag does the same. |
+
+Inputs can be seen in the log, so secrets are never inputs. These go in the `production` environment:
+
+| Kind | Name | Needed | Value |
+|---|---|---|---|
+| Secret | `CLOUDFLARE_API_TOKEN` | yes | see below |
+| Secret | `ADMIN_EMAIL` | for the first setup | the email that may open the page |
+| Secret | `ANTHROPIC_API_KEY` | no | for AI explanations. A key you set earlier stays in place without it. |
+| Variable | `HUB_HOST` | for pushes | such as `libero.example.com` |
+| Variable | `CLOUDFLARE_ACCOUNT_ID`, `ACCESS_ISSUER`, `ACCESS_AUD` | no | printed by the first setup |
+
+The first setup adds the login rules, so its token can also change who gets in. For regular use, add the three
+printed variables, then replace the token with one from the **Edit Cloudflare Workers** template, limited to your
+account and domain. The workflow then only deploys, and `ADMIN_EMAIL` can go.
+
+Pull requests, including those from forks, only run the tests. They get no secrets and can't deploy. Keep secrets in
+the environment, limited to `main`, and not in the repository's own secrets, because any branch can use those. GitHub
+may have created the `production` environment already, without that limit.
 
 The workflow never touches your servers, so GitHub holds no way into them. You update agents yourself.
 

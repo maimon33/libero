@@ -9,6 +9,9 @@ Cloudflare's free plan, and the agents open no ports.
 curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/setup-hub.sh | bash
 ```
 
+Or [fork this repo](https://github.com/maimon33/libero/fork) and let GitHub run it on your own Cloudflare account,
+with nothing to install: [how](docs/hub.md#from-your-own-fork).
+
 **2. Add an agent.** Create a code on the page, then run this on a Linux server:
 
 ```bash

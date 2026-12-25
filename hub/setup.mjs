@@ -17,6 +17,8 @@ const PERMISSIONS = [
 const TOKEN_URL = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" +
   encodeURIComponent(JSON.stringify(PERMISSIONS)) + "&accountId=*&zoneId=all&name=Libero%20setup";
 
+const CI = process.env.GITHUB_ACTIONS === "true";
+
 class Stop extends Error {}
 
 function ask(question, { env, hidden = false }) {
@@ -50,7 +52,7 @@ async function cloudflare(token, method, path, body) {
 }
 
 async function main() {
-  console.log(`\nThis creates the hub on your Cloudflare account and locks its page to your email.\n
+  if (!CI) console.log(`\nThis creates the hub on your Cloudflare account and locks its page to your email.\n
 1. Open this link, choose Continue, then Create token:\n\n${TOKEN_URL}\n`);
   const token = await ask("2. Paste the token (it stays hidden): ", { env: "CLOUDFLARE_API_TOKEN", hidden: true });
   if (!token) throw new Stop("No token given.");
@@ -124,9 +126,11 @@ async function main() {
   console.log(`
 Done: https://${host}
 
-Now delete the "Libero setup" token: https://dash.cloudflare.com/profile/api-tokens
+${CI ? `This token can also change who gets in. To keep only a token that can deploy, add the variables below, then replace
+CLOUDFLARE_API_TOKEN with one from the "Edit Cloudflare Workers" template and delete this one.`
+    : 'Now delete the "Libero setup" token: https://dash.cloudflare.com/profile/api-tokens'}
 
-To deploy from GitHub Actions instead, use these variables in the "production" environment:
+Variables for the "production" environment in GitHub:
   CLOUDFLARE_ACCOUNT_ID  ${zone.account.id}
   HUB_HOST               ${host}
   ACCESS_ISSUER          ${issuer}
