@@ -47,6 +47,7 @@ func main() {
 		// Read from stdin, because arguments are visible to every user in the process list.
 		fmt.Fprint(os.Stderr, "Enrollment code: ")
 		code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		code = strings.TrimPrefix(code, "\ufeff") // PowerShell may put a byte order mark in front
 		err = enroll(ctx, *hub, strings.TrimSpace(code), *state)
 	case "run":
 		// Set in the Kubernetes manifest, where the identity is kept in a Secret.
