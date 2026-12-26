@@ -148,6 +148,7 @@ type kubePod struct {
 		Labels            map[string]string
 		OwnerReferences   []struct{ Kind, Name string }
 	}
+	Spec   struct{ NodeName string }
 	Status struct {
 		Phase, Reason, Message string
 		Conditions             []kubeCondition
@@ -157,7 +158,7 @@ type kubePod struct {
 }
 
 type kubeContainer struct {
-	Name             string
+	Name, Image      string
 	RestartCount     int
 	State, LastState kubeState
 }
@@ -175,6 +176,21 @@ func (p kubePod) workload() string {
 		}
 	}
 	return p.Metadata.Namespace + "/" + name
+}
+
+func (p kubePod) evidence() *evidence {
+	e := facts("Pod", p.Metadata.Namespace+"/"+p.Metadata.Name, "Node", p.Spec.NodeName, "Phase", p.Status.Phase, "Created", when(p.Metadata.CreationTimestamp))
+	for _, c := range append(append([]kubeContainer{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
+		state := fmt.Sprintf("image %s, %d restarts", c.Image, c.RestartCount)
+		if w := c.State.Waiting; w != nil {
+			state += ", waiting: " + w.Reason
+		}
+		if last := c.LastState.Terminated; last != nil {
+			state += fmt.Sprintf(", last ended %s with code %d, %s", when(last.FinishedAt), last.ExitCode, last.Reason)
+		}
+		e.Facts = append(e.Facts, facts("Container "+c.Name, state).Facts...)
+	}
+	return e
 }
 
 // problem returns what is wrong with the pod, or two empty strings.
@@ -240,9 +256,9 @@ func kubernetesJob(options json.RawMessage) (jobFunc, error) {
 // check looks once. `seen` remembers when each problem was last there.
 func (k *kube) check(ctx context.Context, namespaces []string, seen map[string]time.Time, issues *issueStore, now time.Time) {
 	const offline = "k8s"
-	open := func(key, title, detail string) {
+	open := func(key, title, detail string, e *evidence) {
 		seen[key] = now
-		issues.set(key, title, detail)
+		issues.set(key, title, detail, e)
 	}
 	paths := []string{"/api/v1/pods"}
 	if len(namespaces) > 0 {
@@ -263,7 +279,7 @@ func (k *kube) check(ctx context.Context, namespaces []string, seen map[string]t
 				}
 				for _, p := range page.Items {
 					if title, detail := p.problem(now); title != "" {
-						open("k8s:"+p.workload()+":"+title, p.workload()+" "+title, "Pod "+p.Metadata.Name+". "+detail)
+						open("k8s:"+p.workload()+":"+title, p.workload()+" "+title, "Pod "+p.Metadata.Name+". "+detail, p.evidence())
 					}
 				}
 				if next = page.Metadata.Continue; next == "" {
@@ -292,7 +308,8 @@ func (k *kube) check(ctx context.Context, namespaces []string, seen map[string]t
 					title = "reports " + c.Type
 				}
 				if title != "" {
-					open("k8s:node/"+n.Metadata.Name+":"+c.Type, "Node "+n.Metadata.Name+" "+title, c.Message)
+					open("k8s:node/"+n.Metadata.Name+":"+c.Type, "Node "+n.Metadata.Name+" "+title, c.Message,
+						facts("Node", n.Metadata.Name, "Condition", c.Type+" is "+c.Status, "Reason", c.Reason, "Message", c.Message))
 				}
 			}
 		}

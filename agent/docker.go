@@ -35,11 +35,13 @@ type containerFacts struct {
 }
 
 type container struct {
-	Id     string
-	Names  []string
-	Image  string
-	State  string
-	Status string
+	Id      string
+	Names   []string
+	Image   string
+	State   string
+	Status  string
+	Created int64
+	Labels  map[string]string
 }
 
 func dockerGet(ctx context.Context, client *http.Client, address string, into any) error {
@@ -85,18 +87,18 @@ func checkDocker(ctx context.Context, client *http.Client, base string, only []s
 		if c.State == "running" && !strings.Contains(c.Status, "(unhealthy)") {
 			continue
 		}
-		var facts *containerFacts
+		var known *containerFacts
 		if (c.State == "exited" || c.State == "restarting") && containerID.MatchString(c.Id) {
 			var f containerFacts
 			// Without an answer, such as from an older Docker service, the list has to be enough.
 			if dockerGet(ctx, client, base+"/containers/"+c.Id+"/json", &f) == nil {
-				facts = &f
+				known = &f
 			}
 			if ctx.Err() != nil {
 				return
 			}
 		}
-		problem, detail, stopped := judgeContainer(c, facts, time.Now())
+		problem, detail, stopped := judgeContainer(c, known, time.Now())
 		if problem == "" {
 			continue
 		}
@@ -106,7 +108,7 @@ func checkDocker(ctx context.Context, client *http.Client, base string, only []s
 			continue
 		}
 		bad[key] = true
-		issues.set(key, "Container "+name+" "+problem, detail)
+		issues.set(key, "Container "+name+" "+problem, detail, containerEvidence(c, known, stopped, list))
 	}
 	issues.resolveIf(func(i *issue) bool { return strings.HasPrefix(i.Key, "docker:") && !bad[i.Key] })
 }
@@ -156,6 +158,46 @@ func judgeContainer(c container, f *containerFacts, now time.Time) (problem, det
 		return "was killed", detail + " Docker says it was not out of memory. `docker stop` also ends this way if the container doesn't stop within its time limit.", stopped
 	}
 	return problem, detail, stopped
+}
+
+// containerEvidence says what is known about a container. Of its labels, only those that say where it comes from.
+func containerEvidence(c container, f *containerFacts, stopped time.Time, all []container) *evidence {
+	e := facts("Container", strings.TrimPrefix(c.Names[0], "/"), "ID", clip(c.Id, 12), "Image", c.Image, "Docker's status", c.Status,
+		"Created", when(time.Unix(c.Created, 0)), "Compose project", c.Labels["com.docker.compose.project"], "Compose folder", c.Labels["com.docker.compose.project.working_dir"])
+	if f != nil {
+		e.Facts = append(e.Facts, facts("Stopped", when(f.State.FinishedAt), "Out of memory", yesNo(f.State.OOMKilled), "Restart policy", orElse(f.HostConfig.RestartPolicy.Name, "no"),
+			"Restarts", strconv.Itoa(f.RestartCount)).Facts...)
+	}
+	// Something that was made just then may be its replacement.
+	var near []string
+	for _, o := range all {
+		if f != nil && o.Id != c.Id && o.Created > 0 && len(o.Names) > 0 && len(near) < 5 && !stopped.IsZero() && time.Unix(o.Created, 0).Sub(stopped).Abs() < 10*time.Minute {
+			near = append(near, strings.TrimPrefix(o.Names[0], "/"))
+		}
+	}
+	e.Facts = append(e.Facts, facts("Containers made within 10 minutes of the stop", strings.Join(near, ", ")).Facts...)
+	return e
+}
+
+func when(t time.Time) string {
+	if t.Unix() <= 0 {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func yesNo(v bool) string {
+	if v {
+		return "yes"
+	}
+	return "no"
+}
+
+func orElse(v, other string) string {
+	if v == "" {
+		return other
+	}
+	return v
 }
 
 // roughAge reads Docker's "2 weeks". It knows no exact time, and answers 0 for what it can't read.

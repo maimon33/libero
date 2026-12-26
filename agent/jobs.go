@@ -28,7 +28,7 @@ func newJob(name string, options json.RawMessage, p policy) (jobFunc, error) {
 	}
 	switch name {
 	case "system":
-		return systemJob(options)
+		return systemJob(options, p)
 	case "logs":
 		return logsJob(options, p)
 	case "docker":
@@ -59,7 +59,7 @@ func jobOf(key string) string {
 
 const systemEvery = 15 * time.Second
 
-func systemJob(options json.RawMessage) (jobFunc, error) {
+func systemJob(options json.RawMessage, p policy) (jobFunc, error) {
 	var o struct {
 		Disk float64 `json:"disk_pct"`
 		Mem  float64 `json:"mem_pct"`
@@ -79,7 +79,19 @@ func systemJob(options json.RawMessage) (jobFunc, error) {
 				streak[key] = min(n, 0) - 1
 			}
 			if streak[key] >= 2 {
-				issues.set("system:"+key, title, fmt.Sprintf("%.1f%s, limit %g%s", value, unit, limit, unit))
+				if issues.isOpen("system:" + key) {
+					return
+				}
+				e := facts("Now", fmt.Sprintf("%.1f%s", value, unit), "Limit", fmt.Sprintf("%g%s", limit, unit), "CPUs", fmt.Sprint(runtime.NumCPU()))
+				// What uses it, if this machine's policy allows that check.
+				look := map[string]string{"disk": "disk"}[key]
+				if look == "" {
+					look = "processes"
+				}
+				if text, err := p.runCheck(ctx, look); err == nil {
+					e.Lines = firstLines(text, 16)
+				}
+				issues.set("system:"+key, title, fmt.Sprintf("%.1f%s, limit %g%s", value, unit, limit, unit), e)
 			} else if streak[key] <= -2 {
 				issues.resolve("system:" + key)
 			}
@@ -100,6 +112,11 @@ func systemJob(options json.RawMessage) (jobFunc, error) {
 			}
 		}
 	}, nil
+}
+
+func firstLines(text string, n int) []string {
+	lines := strings.Split(text, "\n")
+	return lines[:min(n, len(lines))]
 }
 
 // ---- docker: containers that crash, restart or fail their health check ----

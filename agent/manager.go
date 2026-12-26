@@ -157,7 +157,7 @@ func (m *manager) explainer(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		text, err := m.id.askModel(ctx, explainPrompt, fmt.Sprintf("<issue>\n%s\n%s\n</issue>", i.Title, i.Detail))
+		text, err := m.id.askModel(ctx, explainPrompt, fmt.Sprintf("<issue>\n%s\n%s\n%s\n</issue>", i.Title, i.Detail, i.Evidence), i.Key)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Print(err)

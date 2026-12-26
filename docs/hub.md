@@ -234,6 +234,9 @@ A stopped container is only reported if it stopped with an error in the last 24 
 One that Docker would have started again, but that someone stopped, isn't reported. To hear about a container however
 long ago it stopped, name it in the job's options.
 
+A match in a log is reported with the 10 lines before it, so list only logs whose lines may go to your hub and, if the AI
+is on, to the model. Passwords, tokens and keys are taken out on the machine first. That can't catch everything.
+
 ### Checks
 
 You can ask a connected agent for a check on its page: disk use, top processes, open ports, and for each service in
@@ -242,6 +245,23 @@ You can ask a connected agent for a check on its page: disk use, top processes, 
 They are not commands. The hub can only send a name from the list that the machine offers, and the agent compares it
 with its own policy again. There is no free text, shell or root. The process list shows names without arguments,
 because those often hold passwords. The last 10 answers of each agent are kept in the hub, together with who asked.
+
+## Reports, threads and memory
+
+Click any report or alert to open its page. It shows the facts it rests on, the lines around it, how the machine was at
+that time, what happened in the 24 hours before, and how often the same was reported before.
+
+- **Ask the AI** there. It answers from that page and your notes, with the agent's model and daily credit. It can't run
+  or change anything. It can offer one of the read-only checks that the machine allows, and you decide whether to run it.
+- **Copy for AI** copies the whole case as text for the AI you use elsewhere.
+- **How did it end?** Fixed, expected or a false alarm. The AI sees that the next time the same is reported.
+- **Notes** are what you know about a machine, such as "`mosar-old-*` are backups". A note can also stop the messages for
+  some reports. Those stay on the agent's page. A pattern has to name a kind of report and more, such as
+  `docker:mosar-old-*`, so one note can't silence a whole machine.
+
+The memory is in the hub and not on the machine. The AI may offer a note, but only a person saves one: otherwise a line that
+someone plants in a log could teach it to look away. A thread is deleted together with its issue, 90 days after that is over
+unless you keep less. Notes stay until you delete them or their agent.
 
 ## Security
 
