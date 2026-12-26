@@ -69,6 +69,16 @@ func (s *issueStore) add(key, title, detail string, count bool) {
 	s.rev++
 }
 
+// since says when an issue was opened, or now if it isn't open. Only for issues that are opened with set.
+func (s *issueStore) since(key string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.open[key]; i != nil {
+		return i.Last
+	}
+	return time.Now()
+}
+
 func (s *issueStore) resolve(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

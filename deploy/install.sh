@@ -13,6 +13,8 @@ install -m 0755 liberod /usr/local/bin/liberod
 install -m 0644 liberod.service /etc/systemd/system/liberod.service
 systemctl daemon-reload
 systemctl enable liberod
+# The Docker service is the same program. It is only there if this machine allows the Docker job.
+[ ! -f /etc/systemd/system/liberod-docker.service ] || systemctl restart liberod-docker
 
 if [ -f /var/lib/libero/agent.json ]; then
   systemctl restart liberod
