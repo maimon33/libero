@@ -135,10 +135,11 @@ const usd = (n) => "$" + (n && n < 0.1 ? n.toFixed(4) : n.toFixed(2));
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 const RAW = "https://raw.githubusercontent.com/maimon33/libero/main/";
+const awsLine = (...args) => `curl -fsSL ${RAW}install-aws.sh | sh -s -- ${args.map(quote).join(" ")}`;
 const TARGETS = {
   linux: { label: "Linux", note: "Run it in a terminal on the server. Needs systemd and sudo.", command: (hub, code) => `curl -fsSL ${RAW}install.sh | sudo sh -s -- ${hub} ${code}` },
   windows: { label: "Windows", note: "Run it in PowerShell as administrator.", command: (hub, code) => `& ([scriptblock]::Create((irm ${RAW}install.ps1))) ${hub} ${code}` },
-  aws: { label: "AWS account (Lambda)", note: "Open AWS CloudShell in the region you use most, signed in as an administrator, and paste it. It shows the account and asks before it makes anything. The fingerprint is printed at the end.", command: (hub, code) => `curl -fsSL ${RAW}install-aws.sh | sh -s -- ${hub} ${code}` },
+  aws: { label: "AWS account (Lambda)", note: "It asks for the region, shows the account, and asks before it makes anything. The fingerprint is printed at the end.", command: (hub, code) => awsLine(hub, code) },
   k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
 };
 const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor", "aws-live": "AWS live alerts", "aws-security": "AWS security", "aws-costs": "AWS costs", "aws-resources": "AWS resources" };
@@ -357,9 +358,9 @@ function drawUpdate(a) {
 }
 function updateCard(a) {
   const st = a.status, target = targetOf(a);
-  const plain = target === "aws" ? `curl -fsSL ${RAW}install-aws.sh | sh` : TARGETS[target].command(last.agent_url, "").trim();
-  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. ${target === "aws" ? `Run this in AWS CloudShell in ${st.region}. It keeps its identity and jobs.` : (target === "k8s" ? "" : "Update it on the machine, or through AWS SSM if it is an EC2 instance. ") + "It keeps its identity."}`),
-    ...(target === "linux" || target === "windows" ? [runner(target, () => plain)] : [el("pre", plain), copier("Copy command", () => plain)]));
+  const plain = target === "aws" ? awsLine(...atHome(a)) : TARGETS[target].command(last.agent_url, "").trim();
+  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. ${target === "aws" ? "It keeps its identity and jobs." : (target === "k8s" ? "" : "Update it on the machine, or through AWS SSM if it is an EC2 instance. ") + "It keeps its identity."}`),
+    ...(target === "aws" ? [awsRunner(() => plain)] : target === "linux" || target === "windows" ? [runner(target, () => plain)] : [el("pre", plain), copier("Copy command", () => plain)]));
   card.style.marginBottom = "12px"; return card;
 }
 
@@ -379,6 +380,23 @@ function runner(target, command) {
   };
   for (const [k, t] of [["direct", "On the machine"], ["ssm", "Through AWS SSM"]]) tabs[k] = button(t, () => { via = k; show(); });
   id.oninput = () => { instance = id.value.trim(); show(); };
+  const all = box("runner", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
+}
+/** The region comes from the agent's own report, so only something that looks like one gets into a command. */
+const atHome = (a) => (/^[a-z]{2}(-[a-z]+)+-\d$/.test(a.status?.region || "") ? ["--region", a.status.region] : []);
+let awsVia = "shell", profile = "";
+/** The same line works in both places. On a computer it may need to say which profile of the AWS CLI to use. */
+function awsRunner(command) {
+  const cmd = el("pre"), note = el("p", "", "dim small"), name = input(profile), where = box("row", el("span", "Profile", "small"), name), tabs = {};
+  name.placeholder = "optional"; name.setAttribute("aria-label", "AWS CLI profile");
+  const show = () => {
+    const cli = awsVia === "cli"; where.hidden = !cli;
+    for (const [k, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", k === awsVia);
+    cmd.textContent = command() + (cli && profile ? ` --profile ${quote(profile)}` : "");
+    note.textContent = cli ? "Run it in a terminal on Linux, macOS or WSL, where the AWS CLI is signed in as an administrator." : "Open AWS CloudShell as an administrator and paste it there.";
+  };
+  for (const [k, t] of [["shell", "AWS CloudShell"], ["cli", "AWS CLI"]]) tabs[k] = button(t, () => { awsVia = k; show(); });
+  name.oninput = () => { profile = name.value.trim(); show(); };
   const all = box("runner", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
 }
 /** What each job may touch, and the line that allows it on the machine. */
@@ -543,7 +561,7 @@ function buildAgent(id) {
   const host = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
   const allowArgs = { logs: () => { const args = [...lines(f.units).flatMap((u) => ["--unit", u]), ...lines(f.files).flatMap((p) => ["--file", p])]; return args.length ? ["logs", ...args] : null; },
     websites: () => ["websites", ...[...new Set(lines(f.urls).map(host).filter(Boolean))].flatMap((h) => ["--site", h])] };
-  const lineFor = (k) => { if (target === "aws") return `curl -fsSL ${RAW}install-aws.sh | sh -s -- --allow ${k.slice(4)}`; const args = allowArgs[k] ? allowArgs[k]() : [k]; return args && allowLine(target, args); };
+  const lineFor = (k) => { if (target === "aws") return awsLine("--allow", k.slice(4), ...atHome(a)); const args = allowArgs[k] ? allowArgs[k]() : [k]; return args && allowLine(target, args); };
   const ticks = {}, jobs = box("jobs", ...Object.entries(JOBS).filter(([k]) => fits.includes(k) || k in opt).map(([k, text]) => {
     const c = ticks[k] = el("input"), l = el("label", null, "check"), more = box("fields", ...groups[k]);
     c.type = "checkbox"; c.checked = k in opt; more.hidden = !c.checked; c.onchange = () => { more.hidden = !c.checked; };
@@ -551,7 +569,7 @@ function buildAgent(id) {
     const how = box("how"), missing = allows && !allows.includes(k), info = button("?", () => { how.hidden = !how.hidden; info.setAttribute("aria-expanded", !how.hidden); if (how.run) how.run.refresh?.(); }, "info");
     info.setAttribute("aria-label", `What ${text} needs`); info.title = "What this job needs, and how to allow it"; info.setAttribute("aria-expanded", "false"); how.hidden = true;
     how.append(el("p", NEEDS[k]));
-    if (target === "aws") { const cmd = lineFor(k); how.append(el("p", `Run this in AWS CloudShell in ${a.status?.region || "the agent's region"} to allow it:`, "small"), el("pre", cmd), copier("Copy command", () => cmd)); }
+    if (target === "aws") { how.run = awsRunner(() => lineFor(k)); how.append(how.run); }
     else if (k !== "kubernetes" && target !== "k8s") { how.run = runner(target, () => lineFor(k)); how.append(how.run); more.addEventListener("input", () => how.run.refresh()); if (a.old) how.append(el("p", "Update the agent first, because this one doesn't know the command yet.", "late small")); }
     return box("job", box("row", l, info, missing && el("span", target === "aws" ? "not allowed in this account yet" : "not allowed on this machine yet", "tag late")), more, how);
   }));
@@ -569,7 +587,7 @@ function buildAgent(id) {
     } catch (e) { fail(e.message || "This browser can't seal secrets."); }
   });
   const remove = button("Delete agent…", () => danger({ title: `Delete ${a.name}?`, word: a.name, action: "Delete agent",
-    points: ["It is disconnected at once and can't come back.", "Its jobs, settings, history and secrets are deleted.", ...(isAws(a) ? ["Nobody will be told if this account has a problem.", `The function stays in AWS until you remove it. In CloudShell: curl -fsSL ${RAW}install-aws.sh | sh -s -- --remove`] : ["Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."])],
+    points: ["It is disconnected at once and can't come back.", "Its jobs, settings, history and secrets are deleted.", ...(isAws(a) ? ["Nobody will be told if this account has a problem.", `The function stays in AWS until you remove it. In CloudShell, or with the AWS CLI: ${awsLine("--remove", ...atHome(a))}`] : ["Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."])],
     run: async () => { if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/"; } }), "danger");
   const end = box("row", remove); end.style.marginTop = "40px";
   $("a-past").after(end); end.id = "a-end";
@@ -655,8 +673,9 @@ $("add").onsubmit = async (ev) => {
   const name = $("name").value, r = await act("/api/enrollments", { name });
   if (!r) return;
   const target = pick([["", "Specify target…"], ...Object.entries(TARGETS).map(([k, t]) => [k, t.label])], ""), cmd = el("pre"), note = el("p", "", "dim");
-  const helper = box("", cmd, note, copier("Copy command", () => cmd.textContent)); helper.hidden = true;
-  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (t) { cmd.textContent = t.command(last.agent_url, r.code); note.textContent = t.note; } };
+  const helper = box(""); helper.hidden = true;
+  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (!t) return; cmd.textContent = t.command(last.agent_url, r.code); note.textContent = t.note;
+    helper.replaceChildren(...(target.value === "aws" ? [note, awsRunner(() => t.command(last.agent_url, r.code))] : [cmd, note, copier("Copy command", () => cmd.textContent)])); };
   const picker = field("Get a command that installs the agent", target); picker.style.cssText = "max-width: 320px; margin: 16px 0 10px";
   const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again. This closes when the agent registers.`);
   intro.className = "grow";

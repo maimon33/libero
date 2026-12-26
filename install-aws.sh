@@ -1,7 +1,10 @@
 #!/bin/sh
-# Installs, updates or removes the Libero agent in an AWS account. Made for AWS CloudShell, where you are signed in already.
+# Installs, updates or removes the Libero agent in an AWS account. Run it in AWS CloudShell, where you are signed in already,
+# or on your own computer (Linux, macOS or WSL) with the AWS CLI. It shows the account and asks before it changes anything.
 #   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-aws.sh | sh -s -- HUB CODE
 # Options:
+#   --region REGION           where the agent lives. Without it, the script asks
+#   --profile NAME            a profile of the AWS CLI to use
 #   --allow JOB, --deny JOB   security, costs, resources or live. Decides what the agent's IAM role may read.
 #   --create-trail            make a CloudTrail trail if the account has none. Live alerts for logins and changes need one.
 #   --one-region              don't watch events in the other regions
@@ -13,7 +16,7 @@ set -eu
 
 main() {
   stack=libero
-  hub="" code="" trail="" one="" yes="" remove="" set_params=""
+  hub="" code="" trail="" one="" yes="" remove="" set_params="" region="" profile=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --allow | --deny)
@@ -30,52 +33,87 @@ main() {
         set_params="$set_params EveryMinutes=$2"
         shift
         ;;
+      --region)
+        region="${2:-}"
+        region_name "$region" || die "--region needs a region, such as eu-west-1"
+        shift
+        ;;
+      --profile)
+        profile="${2:-}"
+        [ -n "$profile" ] || die "--profile needs a name"
+        shift
+        ;;
       --create-trail) trail=yes ;;
       --one-region) one=yes ;;
       --yes) yes=yes ;;
       --remove) remove=yes ;;
-      -*) die "unknown option $1" ;;
+      -*) # A code is random, so it can start with a dash too.
+        [ -n "$hub" ] && [ -z "$code" ] && [ "${#1}" -eq 43 ] || die "unknown option $1"
+        code="$1"
+        ;;
       *) if [ -z "$hub" ]; then hub="$1"; else code="$1"; fi ;;
     esac
     shift
   done
   [ -z "$hub" ] || echo "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+$' || die "give the agents' address from the page, such as https://libero-hub.YOUR-ACCOUNT.workers.dev"
   [ -z "$code" ] || echo "$code" | grep -Eq '^[A-Za-z0-9_-]{43}$' || die "that is not a code"
-  command -v aws >/dev/null || die "the AWS CLI is not installed. Run this in AWS CloudShell"
+  command -v aws >/dev/null || die "the AWS CLI is not installed. Install it, or run this in AWS CloudShell"
 
-  account=$(aws sts get-caller-identity --query Account --output text) || die "you are not signed in to AWS"
-  region="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region || true)}}"
-  [ -n "$region" ] || die "no region is set. Run: export AWS_REGION=eu-west-1"
-  export AWS_REGION="$region" AWS_DEFAULT_REGION="$region" AWS_PAGER=""
+  export AWS_PAGER=""
+  if [ -n "$profile" ]; then
+    # Keys in the environment would win over the profile, and this would run in another account than the one asked for.
+    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION AWS_DEFAULT_REGION
+    export AWS_PROFILE="$profile"
+  fi
+  usual="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || true)}}"
+  region_name "$usual" || usual=""
+  in_use "${region:-${usual:-us-east-1}}"
+  who=$(aws sts get-caller-identity --query '[Account,Arn]' --output text) || die "you are not signed in to AWS. Sign in with the AWS CLI, for example with: aws sso login"
+  account=$(echo "$who" | cut -f1)
+  who=$(echo "$who" | cut -f2 | cut -d: -f6)
+  name=$(aws iam list-account-aliases --query 'AccountAliases[0]' --output text 2>/dev/null) || name=""
+  case "$name" in "" | None) name="$account" ;; *) name="$account ($name)" ;; esac
+  echo "AWS account $name, signed in as $who"
+
+  if [ -z "$region" ]; then
+    # An update finds the agent by itself if it is in the usual region, or if that one passes events on to it.
+    if [ -z "$hub$code" ] && [ -n "$usual" ] && home=$(home_region); then
+      region="${home:-$usual}"
+    else
+      ask_region
+    fi
+  fi
+  in_use "$region"
   bucket="libero-$account-$region"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
 
   exists=""
-  home=$(aws cloudformation describe-stacks --stack-name $stack --query "Stacks[0].Parameters[?ParameterKey=='HomeRegion'].ParameterValue|[0]" --output text 2>/dev/null) && exists=yes
-  if [ -n "$exists" ] && [ -n "$home" ] && [ "$home" != None ]; then
-    die "the agent lives in $home. Run: export AWS_REGION=$home"
-  fi
+  home=$(home_region) && exists=yes
+  [ -z "$home" ] || die "this account has an agent already, in $home. Run this again with --region $home"
 
   if [ -n "$remove" ]; then
     [ -n "$exists" ] || die "there is no agent in $region"
-    ask "Remove the Libero agent from account $account?"
+    ask "Remove the Libero agent from account $name, region $region?"
     remove_all
     return
   fi
 
   if [ -z "$exists" ]; then
-    [ -n "$hub" ] && [ -n "$code" ] || die "a new agent needs the address and a code. Copy the whole line from the page"
-    ask "Install the Libero agent in account $account, region $region? It only reads."
+    [ -n "$hub" ] && [ -n "$code" ] || die "there is no agent in $region. A new one needs the address and a code, so copy the whole line from the page. If it is in another region, add --region"
+    ask "Install the Libero agent in account $name, region $region? It only reads."
   else
-    ask "Update the Libero agent in account $account, region $region?"
+    ask "Update the Libero agent in account $name, region $region?"
   fi
 
   from="${LIBERO_RELEASE:-https://github.com/maimon33/libero/releases/latest/download}"
   for file in libero-aws-lambda.zip libero-aws.yaml SHA256SUMS; do
     curl -fsSL -o "$tmp/$file" "$from/$file" || die "could not download $file"
   done
-  (cd "$tmp" && grep -E ' (libero-aws-lambda.zip|libero-aws.yaml)$' SHA256SUMS >sums && [ "$(wc -l <sums)" -eq 2 ] && sha256sum -c --quiet sums) || die "the download is damaged"
+  for file in libero-aws-lambda.zip libero-aws.yaml; do
+    want=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+    [ "${#want}" -eq 64 ] && [ "$(sum "$tmp/$file")" = "$want" ] || die "the download is damaged"
+  done
   version=$(sed -n 's/^# version //p' "$tmp/libero-aws.yaml")
 
   # Lambda takes its code from a bucket in its own region. Asking for the owner keeps out a stranger's bucket with this name.
@@ -89,7 +127,7 @@ main() {
     aws s3api put-public-access-block --bucket "$bucket" --expected-bucket-owner "$account" \
       --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
   fi
-  key="lambda-$(sha256sum "$tmp/libero-aws-lambda.zip" | cut -c1-16).zip"
+  key="lambda-$(sum "$tmp/libero-aws-lambda.zip" | cut -c1-16).zip"
   aws s3api put-object --bucket "$bucket" --key "$key" --body "$tmp/libero-aws-lambda.zip" --expected-bucket-owner "$account" >/dev/null
 
   logging=$(has_trail)
@@ -128,6 +166,43 @@ main() {
     echo "Updated to $version."
   fi
 }
+
+region_name() { echo "$1" | grep -Eq '^[a-z]{2}(-[a-z]+)+-[0-9]$'; }
+
+in_use() { export AWS_REGION="$1" AWS_DEFAULT_REGION="$1"; }
+
+# Prints the agent's region if the stack here only passes events on to it. Fails if there is no stack here.
+home_region() {
+  found=$(aws cloudformation describe-stacks --stack-name $stack --query "Stacks[0].Parameters[?ParameterKey=='HomeRegion'].ParameterValue|[0]" --output text 2>/dev/null) || return 1
+  [ "$found" = None ] || echo "$found"
+}
+
+ask_region() {
+  if [ -n "$yes" ]; then
+    [ -n "$usual" ] || die "no region is set. Add --region, such as --region eu-west-1"
+    region="$usual"
+    return
+  fi
+  on=$(aws ec2 describe-regions --query 'Regions[].RegionName' --output text 2>/dev/null | tr '\t' '\n' | sort) || on=""
+  echo "The agent lives in one region and watches all of them. Pick the one you use most."
+  while :; do
+    say "Region${usual:+ [$usual]}, or ? for a list: "
+    hear
+    region="${answer:-$usual}"
+    if [ "$region" = "?" ]; then
+      echo "$on"
+    elif ! region_name "$region"; then
+      echo "That is not a region. Type one such as eu-west-1."
+    elif [ -n "$on" ] && ! echo "$on" | grep -qx "$region"; then
+      echo "$region is not turned on in this account."
+    else
+      return 0
+    fi
+  done
+}
+
+# macOS has shasum, and only its newer versions have sha256sum.
+sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 deploy() { # REGION NAME=VALUE...
   in="$1"
@@ -182,10 +257,15 @@ remove_all() {
 
 ask() {
   [ -z "$yes" ] || return 0
-  printf '%s [y/N] ' "$1" >/dev/tty
-  read -r answer </dev/tty
+  say "$1 [y/N] "
+  hear
   case "$answer" in y | Y | yes) ;; *) die "stopped" ;; esac
 }
+
+# The script itself comes in through the pipe, so questions go to the terminal.
+say() { (printf '%s' "$1" >/dev/tty) 2>/dev/null || die "there is no terminal to ask you. Add --region and --yes"; }
+
+hear() { read -r answer </dev/tty || die "stopped"; }
 
 die() {
   echo "error: $1" >&2
