@@ -37,7 +37,8 @@ agent watches live security and compute events, security settings, costs and unu
 shows what it needs, and one line that allows it.
 
 These agents only watch and report. They change nothing. You see alerts and history on the page, and can also get
-alerts by Slack, Telegram, email or webhook. If a machine allows it, you can ask it for read-only checks, such as its
+alerts by Slack, Telegram, email or webhook. Each report has its own page with the facts behind it, where
+you can ask the AI about it. If a machine allows it, you can ask it for read-only checks, such as its
 top processes.
 
 **More:** [hub and agents](docs/hub.md) (security, policy files, GitHub deployment, development) ·

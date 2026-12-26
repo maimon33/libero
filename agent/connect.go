@@ -155,7 +155,7 @@ func session(ctx context.Context, m *manager) error {
 			return nil
 		}
 		sent = rev
-		return send(ctx, conn, map[string]any{"v": 1, "type": "issues", "issues": list})
+		return send(ctx, conn, map[string]any{"v": 1, "type": "issues", "issues": fit(list)})
 	}
 	if err := send(ctx, conn, m.status()); err != nil {
 		return closed(err)

@@ -19,6 +19,7 @@ type issue struct {
 	Explanation string    `json:"explanation,omitempty"`
 	Count       int       `json:"count"`
 	Last        time.Time `json:"last"`
+	Evidence    *evidence `json:"evidence,omitempty"`
 
 	tries int
 	retry time.Time
@@ -45,12 +46,22 @@ func newIssueStore(dir string) *issueStore {
 }
 
 // set opens an issue for a condition that is true now. Nothing happens if it is already open.
-func (s *issueStore) set(key, title, detail string) { s.add(key, title, detail, false) }
+func (s *issueStore) set(key, title, detail string, facts ...*evidence) {
+	s.add(key, title, detail, false, facts)
+}
+
+func (s *issueStore) isOpen(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.open[key] != nil
+}
 
 // hit records something that happened, and counts repeats.
-func (s *issueStore) hit(key, title, detail string) { s.add(key, title, detail, true) }
+func (s *issueStore) hit(key, title, detail string, facts ...*evidence) {
+	s.add(key, title, detail, true, facts)
+}
 
-func (s *issueStore) add(key, title, detail string, count bool) {
+func (s *issueStore) add(key, title, detail string, count bool, facts []*evidence) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.open[key]
@@ -66,6 +77,9 @@ func (s *issueStore) add(key, title, detail string, count bool) {
 	i.Count++
 	i.Detail = clip(redact(detail), 500)
 	i.Last = time.Now()
+	if len(facts) > 0 && facts[0] != nil {
+		i.Evidence = facts[0].clean()
+	}
 	s.rev++
 }
 

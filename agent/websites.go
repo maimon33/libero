@@ -110,11 +110,13 @@ func checkSites(ctx context.Context, client *http.Client, urls []string, days fl
 		if a := answers[i]; a.err != nil {
 			// Two failures in a row, so one lost packet wakes nobody.
 			if failed[address]++; failed[address] >= 2 {
-				issues.set(down, name+" is down", a.err.Error())
+				issues.set(down, name+" is down", a.err.Error(), facts("Address", name, "Error", a.err.Error(), "Failed tries in a row", fmt.Sprint(failed[address]),
+					"Tried every", sitesEvery.String(), "Certificate ends", when(a.ends)))
 			}
 			continue
 		} else if !a.ends.IsZero() && time.Until(a.ends).Hours() < days*24 {
-			issues.set(cert, "The certificate of "+name+" ends soon", "It ends on "+a.ends.UTC().Format("2 January 2006, 15:04 UTC")+".")
+			issues.set(cert, "The certificate of "+name+" ends soon", "It ends on "+a.ends.UTC().Format("2 January 2006, 15:04 UTC")+".",
+				facts("Address", name, "Certificate ends", when(a.ends), "Days left", fmt.Sprintf("%.1f", time.Until(a.ends).Hours()/24), "Limit in days", fmt.Sprintf("%g", days)))
 		} else {
 			issues.resolve(cert)
 		}

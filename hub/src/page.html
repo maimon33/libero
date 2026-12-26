@@ -43,6 +43,8 @@ summary { cursor: pointer; } pre.out { white-space: pre; overflow-x: auto; max-h
 .head { margin: 32px 0 12px; } .head h2 { margin: 0 auto 0 0; }
 .need { border-left: 4px solid var(--bad); border-radius: 4px 12px 12px 4px; } .need.ask { border-left-color: var(--warn); }
 .detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
+.stack > button { justify-self: start; } .talk { display: grid; gap: 12px; } .say { max-width: 760px; } .say p { white-space: pre-wrap; overflow-wrap: anywhere; } .say.owner { background: var(--bg); } .say .row { margin-bottom: 6px; } .say .row:last-child { margin: 10px 0 0; }
+.sheet { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 6px 18px; margin: 0; } .sheet dt { color: var(--dim); font-size: 13px; } .sheet dd { margin: 0; overflow-wrap: anywhere; } #r-text { width: 100%; font: inherit; } .lines { max-height: 320px; overflow: auto; }
 .fp { font: 600 17px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
 .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
 a.card { text-decoration: none; display: block; } a.card:hover { border-color: var(--dim); }
@@ -96,7 +98,17 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <div id="a-facts"></div>
     <div id="a-stored"></div>
     <div id="a-forms"></div>
+    <div id="a-notes"></div>
     <div id="a-past"></div>
+  </section>
+
+  <section id="v-report" hidden>
+    <div id="r-head"></div>
+    <div id="r-facts"></div>
+    <h2 id="r-title">Discussion</h2>
+    <div id="r-talk" class="talk"></div>
+    <div id="r-ask"></div>
+    <div id="r-end"></div>
   </section>
 
   <section id="v-alerts" hidden>
@@ -149,7 +161,7 @@ const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open port
 const checkName = (what) => { const i = what.indexOf(":"); return i < 0 ? CHECKS[what] || what : `${CHECKS[what.slice(0, i)] || what.slice(0, i)} ${what.slice(i + 1)}`; };
 const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up", restart: "Machine restarted", outdated: "Agent out of date" };
 const ALL_KINDS = { ...KINDS, activity: "Normal activity" }; // the last one is never sent
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "asked for a full run of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "asked for a full run of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "issue.outcome": "closed a report of", "note.added": "added a note about", "note.deleted": "deleted a note about", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -226,18 +238,19 @@ async function refresh() {
 }
 
 // ---- Views. draw() runs on every refresh and leaves forms alone; open() runs when a view opens. ----
-const route = () => { const [, view = "", id = ""] = location.hash.split("/"); return { view: ["alerts", "settings", "agent"].includes(view) ? view : "home", id }; };
+const route = () => { const [, view = "", id = ""] = location.hash.split("/"); return { view: ["alerts", "settings", "agent", "report"].includes(view) ? view : "home", id }; };
 async function draw() {
   const { view, id } = route();
-  await { home: drawHome, alerts: drawAlerts, settings: drawSettings, agent: () => drawAgent(id) }[view]();
+  await { home: drawHome, alerts: drawAlerts, settings: drawSettings, agent: () => drawAgent(id), report: () => drawReport(id) }[view]();
 }
 async function open() {
   const { view, id } = route();
-  for (const v of ["home", "agent", "alerts", "settings"]) $("v-" + v).hidden = v !== view;
-  for (const a of document.querySelectorAll("nav a")) a.toggleAttribute("aria-current", a.hash === (view === "home" || view === "agent" ? "#/" : "#/" + view));
+  for (const v of ["home", "agent", "alerts", "settings", "report"]) $("v-" + v).hidden = v !== view;
+  for (const a of document.querySelectorAll("nav a")) a.toggleAttribute("aria-current", a.hash === (["home", "agent", "report"].includes(view) ? "#/" : "#/" + view));
   scrollTo(0, 0); fail("");
   if (!last) return;
-  if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-past"]) $(x).replaceChildren(); buildAgent(id); drawPast(id); }
+  if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past"]) $(x).replaceChildren(); buildAgent(id); drawPast(id); }
+  if (view === "report") { report = null; for (const x of ["r-head", "r-facts", "r-talk", "r-ask", "r-end"]) $(x).replaceChildren(); $("r-talk").dataset.key = ""; }
   if (view === "settings") { buildChannelForm(); drawStorage(); }
   await draw();
 }
@@ -251,10 +264,10 @@ function meter(label, used, total) {
   return box("meter", el("span", label), track, el("span", n == null ? "–" : n + "%"));
 }
 function issueCard(x, showAgent) {
-  const title = showAgent ? box("grow", link("#/agent/" + x.agent_id, x.agent_name), document.createTextNode(": " + x.title)) : box("grow", x.title);
+  const to = link("#/report/" + x.id, x.title), title = showAgent ? box("grow", link("#/agent/" + x.agent_id, x.agent_name), document.createTextNode(": "), to) : box("grow", to);
   title.style.fontWeight = 600;
   return box("card need", box("row", title, el("span", (x.count > 1 ? `${x.count} times, last ` : "") + ago(last.now - x.last_at), "dim small"),
-    button("Dismiss", () => act(`/api/issues/${x.id}/dismiss`, {}))), el("p", x.detail, "detail"), x.explanation && el("p", "AI: " + x.explanation));
+    x.quiet && el("span", "no messages", "tag"), link("#/report/" + x.id, "Open"), button("Dismiss", () => act(`/api/issues/${x.id}/dismiss`, {}))), el("p", x.detail, "detail"), x.explanation && el("p", "AI: " + x.explanation));
 }
 
 async function approvalCard(a) {
@@ -269,14 +282,15 @@ async function drawHome() {
   const silent = active.filter((a) => a.state !== "online" && a.last_seen), idle = active.filter((a) => a.state === "online" && !a.assignment.jobs.length);
   const approvals = await Promise.all(pending.map(approvalCard));
   if (s !== last) return; // something newer was drawn meanwhile
-  const needs = pending.length + s.issues.length + silent.length;
+  const loud = s.issues.filter((x) => !x.quiet), quiet = s.issues.length - loud.length;
+  const needs = pending.length + loud.length + silent.length;
   const sum = (f) => active.reduce((n, a) => n + f(a), 0);
   $("headline").textContent = !s.agents.length ? "Let's add your first agent." : needs ? `${plural(needs, "thing needs", "things need")} your attention.` : "Everything looks fine.";
   $("summary").textContent = !s.agents.length ? "An agent watches one server or cluster and reports here. It changes nothing." :
-    [`${active.filter((a) => a.state === "online").length} of ${plural(active.length, "agent")} online`, sum((a) => a.today.calls) ? `${usd(sum((a) => a.today.spent))} and ${sum((a) => a.today.input + a.today.output).toLocaleString()} tokens today` : "", idle.length ? `${idle.map((a) => a.name).join(", ")} ${idle.length === 1 ? "has" : "have"} no job yet` : ""].filter(Boolean).join(" · ");
+    [`${active.filter((a) => a.state === "online").length} of ${plural(active.length, "agent")} online`, sum((a) => a.today.calls) ? `${usd(sum((a) => a.today.spent))} and ${sum((a) => a.today.input + a.today.output).toLocaleString()} tokens today` : "", idle.length ? `${idle.map((a) => a.name).join(", ")} ${idle.length === 1 ? "has" : "have"} no job yet` : "", quiet ? `${plural(quiet, "report")} that you asked to keep quiet, on the agent's page` : ""].filter(Boolean).join(" · ");
   $("needs").replaceChildren(...approvals,
     ...silent.map((a) => box("card need", box("row", box("grow", link("#/agent/" + a.id, a.name), document.createTextNode(" stopped reporting")), el("span", "last heard " + ago(s.now - a.last_seen), "dim small")))),
-    ...s.issues.map((x) => issueCard(x, true)));
+    ...loud.map((x) => issueCard(x, true)));
   $("needs").style.marginTop = needs ? "20px" : 0;
   // The code was used: its agent is in the list now, so the box has done its job.
   if (waitingFor && s.agents.some((a) => a.name === waitingFor.name && a.created_at >= waitingFor.since)) closeAdd();
@@ -309,8 +323,15 @@ function drawAlerts() {
   const list = s.alerts.filter((a) => (!agent || a.agent_id === agent) && (!kind || a.kind === kind));
   $("al-list").replaceChildren(...(list.length ? list.map(alertRow) : [el("div", agent || kind ? "Nothing matches this filter." : "No alerts yet.", "empty")]));
 }
+/** Every alert can have a thread. One that isn't about an issue gets it when it is first opened. */
+function threadLink(a) {
+  if (a.kind === "approval") return document.createTextNode(a.title);
+  const l = link(a.issue_id ? "#/report/" + a.issue_id : "#/alerts", a.title);
+  if (!a.issue_id) l.onclick = async (e) => { e.preventDefault(); const t = await act(`/api/alerts/${a.id}/thread`, {}); if (t) location.hash = "#/report/" + t.id; };
+  return l;
+}
 function alertRow(a) {
-  return box("", box("row", box("grow", link("#/agent/" + a.agent_id, a.agent_name), document.createTextNode(": " + a.title)), el("span", ALL_KINDS[a.kind], "tag"), el("span", new Date(a.at).toLocaleString(), "when")),
+  return box("", box("row", box("grow", link("#/agent/" + a.agent_id, a.agent_name), document.createTextNode(": "), threadLink(a)), el("span", ALL_KINDS[a.kind], "tag"), el("span", new Date(a.at).toLocaleString(), "when")),
     a.detail && el("p", a.detail, "dim small"));
 }
 $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
@@ -319,7 +340,7 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
   if (a && isAws(a)) return drawAws(a);
-  if (!a) { $("a-end")?.remove(); $("a-update").dataset.key = ""; $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-update", "a-now", "a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
+  if (!a) { $("a-end")?.remove(); $("a-update").dataset.key = ""; $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-update", "a-now", "a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-notes", "a-past"]) $(x).replaceChildren(); return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
@@ -505,7 +526,7 @@ function drawChecks(id, past) {
   $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : box("", el("p", how, "dim"), canAllow && runner("linux", () => allowLine("linux", ["checks", "disk", "processes", "ports"]))), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
 }
 const STORED = { history: ["Memory, disk and load history", "The charts start again from now."], checks: ["Check answers", "The answers to all checks of this agent are deleted."],
-  alerts: ["Alerts and past issues", "Issues that are open now stay, and so do messages that still have to be sent."], usage: ["AI call records", "Records before today are deleted. Today's stay, because they count towards the daily credit."] };
+  alerts: ["Alerts, past issues and their threads", "Issues that are open now stay with their threads, and so do messages that still have to be sent."], usage: ["AI call records", "Records before today are deleted. Today's stay, because they count towards the daily credit."] };
 function drawStored(id, stored) {
   const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-stored").replaceChildren();
   const purge = (what, title, points) => danger({ title, points, action: "Delete data", run: async () => { await act(`/api/agents/${id}/purge`, { what }); drawPast(id); } });
@@ -529,10 +550,93 @@ async function drawPast(id) {
   if (route().id !== id || !last.agents.some((a) => a.id === id)) return;
   if (!isAws(last.agents.find((a) => a.id === id))) { drawHistory(id, past); drawChecks(id, past); }
   drawStored(id, past.stored);
+  drawNotes(id, past.notes);
   const alerts = last.alerts.filter((a) => a.agent_id === id).slice(0, 20);
-  $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", el("span", x.title, "grow"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
+  $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", box("grow", link("#/report/" + x.id, x.title)), x.outcome && el("span", x.outcome, "tag"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
     el("h2", "Recent alerts"), alerts.length ? box("card list", ...alerts.map(alertRow)) : el("p", "None.", "dim"));
 }
+// ---- Memory: what people know about a machine. The AI may offer a note, but only a person saves one. ----
+function noteForm(agent, text, key, done) {
+  const t = input(text), tick = el("input"), l = el("label", null, "check"), pattern = input(key), more = field("Reports that start like this. * stands for anything", pattern);
+  t.maxLength = 500; t.placeholder = "mosar-old-* are backups. They are meant to be stopped."; tick.type = "checkbox"; l.append(tick, "Send no messages about reports like this"); more.hidden = true; l.hidden = key.startsWith("event:"); tick.onchange = () => { more.hidden = !tick.checked; };
+  const save = button("Save note", async () => { if (await act(`/api/agents/${agent}/note`, { text: t.value, quiet: tick.checked ? pattern.value : "" })) done(); });
+  return box("", field("Note", t), box("row", l), more, el("p", "The AI reads notes, so save only what you know is true. Quiet reports stay on the page.", "dim small"), save);
+}
+function drawNotes(id, notes) {
+  const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-notes").replaceChildren();
+  const list = notes.map((n) => box("", box("row", el("span", n.text, "grow"), n.quiet && el("span", "no messages: " + n.quiet, "tag"), el("span", `${n.actor}, ${date(n.at)}`, "when"), button("Delete", async () => { await act(`/api/notes/${n.id}/delete`, {}); drawPast(id); }, "danger"))));
+  const card = box("card", noteForm(id, "", "docker:mosar-old-*", () => drawPast(id))); card.style.marginTop = "10px"; card.firstChild.classList.add("stack");
+  $("a-notes").replaceChildren(el("h2", "Memory"), el("p", "What you know about this machine. The AI uses it, together with past reports and how they ended.", "dim"), list.length ? box("card list", ...list) : "", card);
+}
+
+// ---- One report: its evidence, what was said about it, and how it ended ----
+let report = null, thinking = false;
+const sheet = (rows) => { const d = el("dl", null, "sheet"); for (const [k, v] of rows) d.append(el("dt", k), el("dd", v)); return d; };
+async function drawReport(id) {
+  let r; try { r = await call("/api/reports/" + id); } catch (e) { if (route().id === id) { $("r-head").replaceChildren(el("h1", "This report is gone"), el("p", "It was deleted, or it was too old to keep.", "dim"), link("#/", "Back to home")); $("r-title").hidden = true; } return; }
+  if (route().view !== "report" || route().id !== id) return;
+  const first = !report; report = r; $("r-title").hidden = false;
+  const state = r.outcome || (r.event ? "" : r.resolved_at ? "over" : r.dismissed_at ? "dismissed" : "open");
+  $("r-head").replaceChildren(box("row dim", r.agent_live ? link("#/agent/" + r.agent_id, r.agent) : el("span", r.agent)), el("h1", r.title),
+    box("row", state && el("span", state, "tag"), r.quiet && el("span", "no messages", "tag"), el("span", `${r.event ? "" : "First seen "}${date(r.opened_at)}${r.count > 1 ? `, ${r.count} times, last ${date(r.last_at)}` : ""}${r.resolved_at && !r.event ? `, over ${date(r.resolved_at)}` : ""}`, "dim small grow"),
+      copier("Copy for AI", () => report.text), state === "open" && button("Dismiss", async () => { await act(`/api/issues/${r.id}/dismiss`, {}); })),
+    r.outcome_note ? el("p", r.outcome_note) : "");
+  const s = r.snapshot, was = s && [["Memory", s.mem == null ? null : s.mem + "%"], ["Disk", s.disk == null ? null : s.disk + "%"], ["Load per CPU", s.load], ["Up for", s.uptime_s == null ? null : span(s.uptime_s)], ["Agent", s.version]].filter(([, v]) => v != null);
+  const parts = [r.detail && [`What the agent said`, el("p", r.detail, "detail")],
+    r.evidence?.facts.length && ["Facts", sheet(r.evidence.facts)], r.evidence?.lines.length && ["Lines, oldest first", el("pre", r.evidence.lines.join("\n"), "lines")],
+    was?.length && ["The machine at that time", sheet(was)],
+    r.before.length && ["In the 24 hours before", box("", ...r.before.map((b) => el("p", `${date(b.at)}: ${b.title}`, "small")))],
+    r.earlier_count && [`Reported ${plural(r.earlier_count, "time")} before`, box("", ...r.earlier.map((e) => { const p = el("p", null, "small"); p.append(link("#/report/" + e.id, date(e.opened_at)), e.outcome ? `: ${e.outcome}${e.outcome_note ? `, ${e.outcome_note}` : ""}` : ""); return p; }))]].filter(Boolean);
+  const facts = box("card", ...parts.flatMap(([t, node]) => [el("h3", t), node])); facts.style.marginTop = "18px";
+  const lines = $("r-facts").querySelector(".lines")?.scrollTop; $("r-facts").replaceChildren(parts.length ? facts : ""); if (lines) $("r-facts").querySelector(".lines")?.scrollTo(0, lines);
+  drawTalk();
+  if (first) buildReportForms(id);
+}
+/** Drawn again only when something was said, so that nobody loses their place or a button under the pointer. */
+function drawTalk() {
+  const r = report, wait = thinking || r.busy, key = JSON.stringify([r.said.length, r.explanation, r.waiting, wait, r.model, r.checks]);
+  if ($("r-talk").dataset.key === key) return; $("r-talk").dataset.key = key;
+  const says = (cls, who, at, ...body) => box("card say " + cls, box("row dim small", el("span", who, "grow"), at && el("span", date(at))), ...body);
+  const out = r.explanation ? [says("ai", "AI, first look", 0, el("p", r.explanation))] : [];
+  r.said.forEach((m, i) => {
+    if (m.kind === "check") {
+      const e = el("details"), end = i === r.said.length - 1; e.open = end; e.append(el("summary", checkName(m.actor)), el("pre", m.text, "out"));
+      return out.push(says("", "Check", m.at, e, end && r.model && !wait && box("row", button("Ask the AI about this", () => ask("")))));
+    }
+    const o = m.offers, acts = o && !r.outcome ? [...o.checks.filter((c) => r.checks.includes(c)).map((c) => button("Run: " + checkName(c), () => check(c, true))), o.note && button("Note this…", () => { const f = $("r-note"); f.querySelector("input").value = o.note; f.scrollIntoView({ block: "center" }); f.querySelector("input").focus(); })].filter(Boolean) : [];
+    out.push(says(m.kind, { owner: m.actor, ai: "AI", error: "Error" }[m.kind], m.at, el("p", m.text, m.kind === "error" ? "offline" : ""), acts.length && box("row", ...acts)));
+  });
+  for (const c of r.waiting) out.push(says("", "Check", c.at, el("p", `${checkName(c.what)}: ${c.state === "waiting" ? "waiting for the agent…" : "no answer"}`, "dim")));
+  if (wait) out.push(says("ai", "AI", 0, el("p", "Thinking…", "dim")));
+  $("r-talk").replaceChildren(...(out.length ? out : [el("p", "Nothing was said yet.", "dim")]));
+}
+async function ask(text) {
+  const id = route().id, wait = call(`/api/reports/${id}/ask`, { text }); thinking = true; drawTalk(); setTimeout(() => drawReport(id), 500);
+  let ok = true; try { await wait; fail(""); } catch (e) { ok = false; fail(e.message); } finally { thinking = false; }
+  await drawReport(id); if (report) drawTalk(); return ok;
+}
+/** With `then`, the AI asked for this check, so it also gets to see the answer. */
+async function check(what, then) {
+  const id = route().id, had = report.said.length;
+  try { await call(`/api/reports/${id}/check`, { check: what }); fail(""); } catch (e) { return fail(e.message); }
+  for (let i = 0; i < 32 && route().id === id; i++) { await drawReport(id); if (!report || report.said.length > had) break; await new Promise((ok) => setTimeout(ok, 1000)); }
+  if (then && route().id === id && report?.model && report.said.length > had && report.said.at(-1).kind === "check") await ask("");
+}
+function buildReportForms(id) {
+  const r = report, text = el("textarea"); text.id = "r-text"; text.maxLength = 4000; text.setAttribute("aria-label", "Your message"); text.placeholder = "Did it crash, or did someone stop it?";
+  const send = button("Ask the AI", async () => { const t = text.value.trim(); if (!t) return text.focus(); send.disabled = true; text.value = ""; if (!(await ask(t))) text.value ||= t; send.disabled = false; }, "primary");
+  text.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send.click(); };
+  const none = el("p", null, "dim"); none.append(r.agent_live ? "The AI is off for this agent. " : "This agent is gone, so the AI can't be asked here. ", r.agent_live ? link("#/agent/" + r.agent_id, "Choose a model and a credit") : "", r.agent_live ? ", or use Copy for AI at the top." : "Copy for AI still works.");
+  const talk = box("card", ...(r.model ? [text, box("row", send, el("span", "It sees this page and your notes. It can't change anything.", "dim small"))] : [none]), r.checks.length ? box("row", el("span", "Run a check:", "small dim"), ...r.checks.map((c) => button(checkName(c), () => check(c, false)))) : "");
+  talk.style.marginTop = "12px"; if (r.checks.length) talk.lastChild.style.marginTop = "14px"; $("r-ask").replaceChildren(talk);
+  const note = input(r.outcome_note); note.maxLength = 300; note.placeholder = "Replaced by kubeman-gateway";
+  const how = (o, t) => { const b = button(t, async () => { if (await act(`/api/reports/${id}/outcome`, { outcome: o, note: note.value })) for (const x of all) x.setAttribute("aria-pressed", x === b); }); b.setAttribute("aria-pressed", r.outcome === o); return b; };
+  const all = [how("fixed", "Fixed"), how("expected", "Expected"), how("false alarm", "False alarm")];
+  const end = box("card stack", field("What was it? (optional)", note), box("row", ...all), el("p", "The AI sees this the next time the same is reported. Expected and False alarm also hide the report from your home page.", "dim small"));
+  const keep = r.agent_live ? box("card", noteForm(r.agent_id, "", r.key, () => { buildReportForms(id); drawReport(id); })) : ""; if (keep) { keep.id = "r-note"; keep.firstChild.classList.add("stack"); }
+  $("r-end").replaceChildren(el("h2", "How did it end?"), end, ...(keep ? [el("h2", `Remember about ${r.agent}`), keep] : []));
+}
+
 function buildAgent(id) {
   const a = last.agents.find((x) => x.id === id);
   $("a-end")?.remove();

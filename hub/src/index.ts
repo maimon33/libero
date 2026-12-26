@@ -1,6 +1,6 @@
 import { requireAdmin, type Env } from "./auth";
 import { parseAssignment } from "./assignment";
-import { modelCall, signedCall } from "./gateway";
+import { modelCall, signedCall, threadCall } from "./gateway";
 import { MODELS } from "./models";
 import { LATEST } from "./version";
 import { parseChannel } from "./notify";
@@ -13,7 +13,7 @@ const MAX_BODY = 16_384;
 const MAX_REPORT = 65_536;
 
 export default {
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     // One hub object holds all agents. It is the single writer, so no locking is needed.
     const hub = env.HUB.get(env.HUB.idFromName("main"));
@@ -64,6 +64,11 @@ export default {
       const detail = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
       if (detail) return json(await hub.history(detail[1]!, Number(url.searchParams.get("days"))));
       if (url.pathname === "/api/storage") return json(await hub.storage());
+      const report = url.pathname.match(/^\/api\/reports\/(\d{1,15})$/);
+      if (report) {
+        const thread = (await hub.thread(Number(report[1]), url.origin)) as object | null;
+        return thread ? json(thread) : json({ error: "This report is gone." }, 404);
+      }
       const check = url.pathname.match(/^\/api\/checks\/(\d{1,15})$/);
       if (check) return json({ check: (await hub.check(Number(check[1]))) as object | null });
       return json({ error: "not found" }, 404);
@@ -87,6 +92,28 @@ export default {
       const issue = url.pathname.match(/^\/api\/issues\/(\d{1,15})\/dismiss$/);
       if (issue) return done(await hub.dismissIssue(Number(issue[1]), admin));
 
+      const [, report, what] = url.pathname.match(/^\/api\/reports\/(\d{1,15})\/(ask|check|outcome)$/) ?? [];
+      if (report && what === "ask") {
+        const text = str(body.text).trim();
+        if (text.length > 4000) return json({ error: "Write 4000 characters at most." }, 400);
+        // Goes on when the browser leaves, so that a paid answer is not lost.
+        const answer = threadCall(env, hub, Number(report), text, admin);
+        ctx.waitUntil(answer);
+        return done(await answer);
+      }
+      if (report && what === "check") {
+        const result = await hub.threadCheck(Number(report), str(body.check), admin);
+        return result.ok ? json(result, 201) : json({ error: result.error }, 409);
+      }
+      if (report && what === "outcome") return done(await hub.setOutcome(Number(report), str(body.outcome), str(body.note).trim().slice(0, 300), admin));
+      const alert = url.pathname.match(/^\/api\/alerts\/(\d{1,15})\/thread$/);
+      if (alert) {
+        const result = await hub.threadOfAlert(Number(alert[1]));
+        return result.ok ? json(result, 201) : json({ error: result.error }, 409);
+      }
+      const note = url.pathname.match(/^\/api\/notes\/(\d{1,15})\/delete$/);
+      if (note) return done(await hub.deleteNote(Number(note[1]), admin));
+
       if (url.pathname === "/api/channels") {
         const parsed = parseChannel(body, env.DEV_ADMIN === "1");
         if (typeof parsed === "string") return json({ error: parsed }, 400);
@@ -101,6 +128,7 @@ export default {
 
       const [, id, action] = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/([a-z-]+)$/) ?? [];
       if (id && action === "approve") return done(await hub.approve(id, str(body.fingerprint), admin));
+      if (id && action === "note") return done(await hub.addNote(id, str(body.text).trim(), str(body.quiet).trim(), admin));
       if (id && action === "run") return done(await hub.runSoon(id, admin));
       if (id && action === "revoke") return done(await hub.revoke(id, admin));
       if (id && action === "assignment") {

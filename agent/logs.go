@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,10 +28,18 @@ const (
 
 type matcher struct{ patterns []*regexp.Regexp }
 
-func (m matcher) line(source, line string, issues *issueStore) {
+// recent holds the last lines of one log, to show what came before a match.
+type recent []string
+
+const before = 10
+
+func (m matcher) line(source, line string, last *recent, issues *issueStore) {
+	*last = append((*last)[max(0, len(*last)-before):], line)
 	for _, p := range m.patterns {
 		if p.MatchString(line) {
-			issues.hit("log:"+source+":"+p.String(), "Log match in "+source, line)
+			e := facts("Log", source, "Pattern", p.String(), "Seen", when(time.Now()))
+			e.Lines = slices.Clone(*last)
+			issues.hit("log:"+source+":"+p.String(), "Log match in "+source, line, e)
 			return
 		}
 	}
@@ -90,6 +99,7 @@ func followFile(ctx context.Context, path string, p policy, m matcher, issues *i
 	var rest []byte // a line whose end isn't written yet
 	fromEnd := true
 	problem := "logfile:" + path
+	var last recent
 	defer func() {
 		if file != nil {
 			file.Close()
@@ -142,7 +152,7 @@ func followFile(ctx context.Context, path string, p policy, m matcher, issues *i
 			if !found {
 				break
 			}
-			m.line(path, string(line[:min(len(line), maxLine)]), issues)
+			m.line(path, string(line[:min(len(line), maxLine)]), &last, issues)
 			rest = after
 		}
 		rest = bytes.Clone(rest[:min(len(rest), maxLine)])
@@ -164,6 +174,7 @@ func followFile(ctx context.Context, path string, p policy, m matcher, issues *i
 // followUnit reads a service's journal. The command is fixed and runs without a shell.
 func followUnit(ctx context.Context, unit string, m matcher, issues *issueStore) {
 	problem := "unit:" + unit
+	var last recent
 	for {
 		cmd := exec.CommandContext(ctx, "journalctl", "--follow", "--lines=0", "--output=cat", "--unit="+unit)
 		out, err := cmd.StdoutPipe()
@@ -178,7 +189,7 @@ func followUnit(ctx context.Context, unit string, m matcher, issues *issueStore)
 				if readErr != nil {
 					break
 				}
-				m.line(unit, string(line), issues)
+				m.line(unit, string(line), &last, issues)
 				for more && readErr == nil {
 					_, more, readErr = r.ReadLine()
 				}

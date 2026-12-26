@@ -11,6 +11,17 @@ function who(d) {
   return `By ${name}, from ${d.sourceIPAddress ?? "an unknown address"}${d.awsRegion ? `, in ${d.awsRegion}` : ""}.`;
 }
 
+/** What the event itself says. Request parameters are left out, because they can hold secrets. */
+function factsOf(event) {
+  const d = event.detail ?? {}, u = d.userIdentity ?? {};
+  return Object.entries({
+    Event: d.eventName ?? event["detail-type"], Time: d.eventTime ?? event.time, Region: d.awsRegion ?? event.region, "AWS service": d.eventSource ?? event.source,
+    "Who, type": u.type, "Who, ARN": u.arn, "Assumed role": u.sessionContext?.sessionIssuer?.arn, "From address": d.sourceIPAddress, "With program": d.userAgent,
+    "MFA in the session": u.sessionContext?.attributes?.mfaAuthenticated, "CloudTrail event": d.eventID, "Finding type": d.eventName ? undefined : d.type,
+    Resources: event.resources?.slice(0, 5).join(", "),
+  }).filter(([, v]) => v).map(([k, v]) => [k, String(v).slice(0, 400)]);
+}
+
 /** Is it a machine that thieves would want for mining? */
 const isBig = (type = "") => /^(p|g|trn|inf|dl|vt|hpc)\d/.test(type) || /\.(metal|(8|9|1\d|2\d|3\d|4\d|56|112)xlarge)/.test(type);
 const isAdmin = (arn = "") => /\/(AdministratorAccess|IAMFullAccess|PowerUserAccess)$/.test(arn);
@@ -54,7 +65,7 @@ const BUCKET = ["PutBucketPolicy", "PutBucketAcl", "PutBucketPublicAccessBlock",
 /** Decides what an event means: an issue, a note for the page only, or nothing. */
 export async function judge(event, options, account, isPublic = checkBucket) {
   const d = event.detail ?? {}, region = event.region, type = event["detail-type"] ?? "";
-  const issue = (key, title, detail) => ({ id: event.id, key: `aws-live:${key}`, title: title.slice(0, 200), detail: detail.slice(0, 500) });
+  const issue = (key, title, detail) => ({ id: event.id, key: `aws-live:${key}`, title: title.slice(0, 200), detail: detail.slice(0, 500), evidence: { facts: factsOf(event) } });
   const note = (title, detail = "") => (options.show_normal ? { id: event.id, note: true, title: title.slice(0, 200), detail: detail.slice(0, 500) } : null);
 
   if (/^AWS Console Sign.?in via CloudTrail$/i.test(type)) {
