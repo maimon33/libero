@@ -13,8 +13,13 @@ something that matters. It signs a report to your hub and stops. It only reads.
 ## Install
 
 1. On the page, create a code, choose **AWS account (Lambda)** and copy the command.
-2. Open [AWS CloudShell](https://console.aws.amazon.com/cloudshell/home) in the region you use most, signed in as an
-   administrator, and paste it. It shows the account and asks before it makes anything.
+2. Run it as an administrator, in one of two places:
+   - [AWS CloudShell](https://console.aws.amazon.com/cloudshell/home), where you are signed in already.
+   - A terminal on Linux, macOS or WSL with the AWS CLI. Sign in first, for example with `aws sso login`, and add
+     `--profile NAME` if you use profiles.
+
+   It asks for the region, shows the account and who you are signed in as, and asks before it makes anything. Pick the
+   region you use most. The agent watches the others from there.
 3. Compare the fingerprint that it prints with the one on the page, approve the agent, and tick its jobs. It starts at
    its next wake-up, so within 10 minutes.
 
@@ -27,6 +32,9 @@ Options, after the address and the code:
 
 | Option | |
 |---|---|
+| `--region eu-west-1` | don't ask for the region |
+| `--profile work` | use this profile of the AWS CLI, even if there are other keys in the environment |
+| `--yes` | don't ask anything, for use in your own scripts. Without `--region` it takes the one that the AWS CLI is set to |
 | `--deny costs` | don't give the agent the rights for a job: `security`, `costs`, `resources` or `live`. `--allow` gives them back |
 | `--create-trail` | make a CloudTrail trail for all regions, if there is none |
 | `--every 30` | wake up every 30 minutes, from 5 to 60 |
@@ -37,7 +45,8 @@ script tells you if you have none.
 
 ## Update
 
-The page tells you when there is a new version. Run this in CloudShell, in the agent's home region:
+The page tells you when there is a new version. Run this in CloudShell or with the AWS CLI. It finds the
+agent's region by itself, or asks:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-aws.sh | sh

@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | s
 # Kubernetes
 curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-k8s.sh | sh -s -- https://libero-hub.YOUR-ACCOUNT.workers.dev CODE
 
-# AWS account (a Lambda function), in AWS CloudShell
+# AWS account (a Lambda function), in AWS CloudShell or with the AWS CLI. It asks for the region
 curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install-aws.sh | sh -s -- https://libero-hub.YOUR-ACCOUNT.workers.dev CODE
 ```
 
