@@ -38,7 +38,7 @@ button.destroy { background: var(--bad); border-color: var(--bad); color: var(--
 .plot .ends { display: flex; justify-content: space-between; margin-top: 4px; } .tip { font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; max-height: 260px; } table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } td, th { text-align: left; padding: 3px 18px 3px 0; font-weight: 400; } th { color: var(--dim); }
 summary { cursor: pointer; } pre.out { white-space: pre; overflow-x: auto; max-height: 420px; margin: 10px 0 0; } button[aria-pressed=true] { background: var(--ink); color: var(--bg); }
-.info { width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; color: var(--dim); } .how { margin: 10px 0 2px; padding: 12px; background: var(--bg); border-radius: 8px; } .how pre { background: var(--card); border: 1px solid var(--line); } .how .row { margin-bottom: 10px; } .how input { width: 210px; }
+.info { width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; color: var(--dim); } .how { margin: 10px 0 2px; padding: 12px; background: var(--bg); border-radius: 8px; } .how pre { background: var(--card); border: 1px solid var(--line); } .runner .row { margin: 0 0 10px; } .how input { width: 210px; }
 .bars { display: flex; align-items: flex-end; gap: 2px; height: 120px; border-bottom: 1px solid var(--line); } .bars span { flex: 1; height: 100%; display: flex; align-items: flex-end; } .bars i { flex: 1; min-height: 1px; background: var(--plot); border-radius: 4px 4px 0 0; } .bars span:hover i { opacity: .7; }
 .head { margin: 32px 0 12px; } .head h2 { margin: 0 auto 0 0; }
 .need { border-left: 4px solid var(--bad); border-radius: 4px 12px 12px 4px; } .need.ask { border-left-color: var(--warn); }
@@ -88,6 +88,8 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
 
   <section id="v-agent" hidden>
     <div id="a-head"></div>
+    <div id="a-update"></div>
+    <div id="a-now"></div>
     <div id="a-issues"></div>
     <div id="a-history"></div>
     <div id="a-checks"></div>
@@ -316,15 +318,17 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
   if (a && isAws(a)) return drawAws(a);
-  if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
+  if (!a) { $("a-end")?.remove(); $("a-update").dataset.key = ""; $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-update", "a-now", "a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
     fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString()), fact("AI answer time", t.latency == null ? "–" : (t.latency / 1000).toFixed(1) + "s"));
   const h = el("h1", a.name);
   $("a-head").replaceChildren(box("row", h, stateOf(a)), el("p", st.hostname ? jobNames(a) : "No report yet", "dim"),
-    muteRow(a), ...(a.old ? [updateCard(a)] : []),
-    ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []), box("card", facts, meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total)));
+    muteRow(a),
+    ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []));
+  drawUpdate(a);
+  $("a-now").replaceChildren(box("card", facts, meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total)));
   const booted = st.uptime_s != null && a.last_seen ? a.last_seen - st.uptime_s * 1000 : null, on = a.state === "online";
   const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
   $("a-facts").replaceChildren(el("h2", "Machine"), box("card facts", fact("Up for", on && booted ? span(st.uptime_s) : "–"), fact("Last started", booted ? date(booted) : "–"),
@@ -345,10 +349,16 @@ function muteRow(a) {
   if (row) row.style.margin = "0 0 14px"; return row || "";
 }
 const targetOf = (a) => (isAws(a) ? "aws" : a.status?.platform === "k8s" ? "k8s" : a.status?.os === "windows" ? "windows" : a.assignment.jobs.some((j) => j.job === "kubernetes") ? "k8s" : "linux");
+/** Drawn only when it changes, so that a refresh does not interrupt someone who is typing in it. */
+function drawUpdate(a) {
+  const key = a.old ? `${a.id} ${a.status.version} ${last.latest} ${targetOf(a)}` : "";
+  if ($("a-update").dataset.key === key) return;
+  $("a-update").dataset.key = key; $("a-update").replaceChildren(...(key ? [updateCard(a)] : []));
+}
 function updateCard(a) {
   const st = a.status, target = targetOf(a);
   const plain = target === "aws" ? `curl -fsSL ${RAW}install-aws.sh | sh` : TARGETS[target].command(last.agent_url, "").trim();
-  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. ${target === "aws" ? `Run this in AWS CloudShell in ${st.region}. It keeps its identity and jobs.` : "It keeps its identity."}`),
+  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. ${target === "aws" ? `Run this in AWS CloudShell in ${st.region}. It keeps its identity and jobs.` : (target === "k8s" ? "" : "Update it on the machine, or through AWS SSM if it is an EC2 instance. ") + "It keeps its identity."}`),
     ...(target === "linux" || target === "windows" ? [runner(target, () => plain)] : [el("pre", plain), copier("Copy command", () => plain)]));
   card.style.marginBottom = "12px"; return card;
 }
@@ -369,7 +379,7 @@ function runner(target, command) {
   };
   for (const [k, t] of [["direct", "On the machine"], ["ssm", "Through AWS SSM"]]) tabs[k] = button(t, () => { via = k; show(); });
   id.oninput = () => { instance = id.value.trim(); show(); };
-  const all = box("", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
+  const all = box("runner", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
 }
 /** What each job may touch, and the line that allows it on the machine. */
 const allowLine = (target, args) => target === "windows" ? `& ([scriptblock]::Create((irm ${RAW}allow.ps1))) ${args.join(" ")}` : `curl -fsSL ${RAW}allow.sh | sudo sh -s -- ${args.map(quote).join(" ")}`;
@@ -389,8 +399,9 @@ const NEEDS = {
 function drawAws(a) {
   const st = a.status || {}, t = a.today, plan = a.assignment, c = a.facts?.cost, fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const next = a.last_seen && st.every_s ? a.last_seen + st.every_s * 1000 - last.now : null, id = a.id;
-  $("a-head").replaceChildren(box("row", el("h1", a.name), stateOf(a)), el("p", jobNames(a), "dim"), muteRow(a), ...(a.old ? [updateCard(a)] : []), ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []),
-    box("card", box("fields", fact("Last run", a.last_seen ? ago(last.now - a.last_seen) : "not yet"), fact("Next run", next == null ? "–" : next > 0 ? `in about ${plural(Math.ceil(next / 60000), "minute")}` : "any moment"), fact("AWS account", st.account || "–"),
+  $("a-head").replaceChildren(box("row", el("h1", a.name), stateOf(a)), el("p", jobNames(a), "dim"), muteRow(a), ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []));
+  drawUpdate(a);
+  $("a-now").replaceChildren(box("card", box("fields", fact("Last run", a.last_seen ? ago(last.now - a.last_seen) : "not yet"), fact("Next run", next == null ? "–" : next > 0 ? `in about ${plural(Math.ceil(next / 60000), "minute")}` : "any moment"), fact("AWS account", st.account || "–"),
       fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString())),
       box("row", button("Do a full run next time", () => act(`/api/agents/${id}/run`, {})), el("span", "It sleeps between runs, so changes also wait for the next one. Live alerts don't.", "dim small"))));
   const issues = last.issues.filter((x) => x.agent_id === id);
