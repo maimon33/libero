@@ -55,6 +55,10 @@ func TestDockerProxy(t *testing.T) {
 	var got []string
 	docker := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, r.Method+" "+r.URL.String())
+		if r.URL.Path != "/containers/json" {
+			io.WriteString(w, `{"Config":{"Env":["PASSWORD=hunter2"]},"Args":["hunter2"],"State":{"OOMKilled":true,"FinishedAt":"2026-12-12T02:24:55Z"}}`)
+			return
+		}
 		io.WriteString(w, `[]`)
 	})}
 	go docker.Serve(l)
@@ -70,7 +74,7 @@ func TestDockerProxy(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	for _, bad := range [][2]string{{"POST", "/containers/create"}, {"POST", "/containers/json"}, {"GET", "/images/json"}, {"GET", "/containers/x/logs"}, {"GET", "/containers/json/../create"}, {"DELETE", "/containers/x"}} {
+	for _, bad := range [][2]string{{"POST", "/containers/create"}, {"POST", "/containers/json"}, {"GET", "/images/json"}, {"GET", "/containers/x/logs"}, {"GET", "/containers/x/json"}, {"GET", "/containers/" + strings.Repeat("a", 64) + "/logs"}, {"POST", "/containers/" + strings.Repeat("a", 64) + "/json"}, {"GET", "/containers/json/../create"}, {"DELETE", "/containers/x"}} {
 		if code := ask(bad[0], bad[1]); code != 403 {
 			t.Error(bad, code)
 		}
@@ -78,6 +82,17 @@ func TestDockerProxy(t *testing.T) {
 	if len(got) != 0 {
 		t.Error("reached Docker: ", got)
 	}
+	// Docker's answer about one container holds its environment. Only the harmless fields may come through.
+	res, err := http.Get(srv.URL + "/containers/" + strings.Repeat("a", 64) + "/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(body), `"OOMKilled":true`) || strings.Contains(string(body), "hunter2") || strings.Contains(string(body), "Env") {
+		t.Error("passed on: ", string(body))
+	}
+	got = nil
 	if code := ask("GET", "/containers/json?all=1&filters=x"); code != 200 || !slices.Equal(got, []string{"GET /containers/json?all=1"}) {
 		t.Error(code, got)
 	}

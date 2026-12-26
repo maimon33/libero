@@ -4,15 +4,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
-// dockerProxy answers one question, "which containers are there?", and nothing else. Access to Docker's own
+// dockerProxy answers two questions, "which containers are there?" and "why did this one stop?", and nothing else. Access to Docker's own
 // socket is as good as root, so the agent never gets it. This small service has it instead.
 func dockerProxy(ctx context.Context, listen, docker string) error {
 	os.Remove(listen) // left over from a crash
@@ -38,6 +40,17 @@ func dockerListOnly(docker string) http.Handler {
 		},
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/json"); r.Method == "GET" && containerID.MatchString(id) && r.URL.Path == "/containers/"+id+"/json" {
+			// Docker's answer holds secrets. Reading it into containerFacts drops everything but the harmless fields.
+			var facts containerFacts
+			if err := dockerGet(r.Context(), client, "http://docker/containers/"+id+"/json", &facts); err != nil {
+				http.Error(w, "no answer from Docker", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(facts)
+			return
+		}
 		if r.Method != "GET" || r.URL.Path != "/containers/json" {
 			http.Error(w, "not allowed", http.StatusForbidden)
 			return

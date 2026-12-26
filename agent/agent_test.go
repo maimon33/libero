@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -141,6 +143,84 @@ func TestDocker(t *testing.T) {
 		if _, _, err := dockerClient(bad); err == nil {
 			t.Error("accepted ", bad)
 		}
+	}
+}
+
+// A real false alarm: a container that was replaced two weeks ago, long before the agent came.
+func TestDockerOldAndDeliberateStops(t *testing.T) {
+	type c struct {
+		status, facts string // facts "" is an older Docker service, which refuses the question
+		state         string
+	}
+	ago := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339Nano) }
+	facts := func(oom bool, policy string, d time.Duration, restarts int) string {
+		return fmt.Sprintf(`{"RestartCount":%d,"State":{"OOMKilled":%v,"FinishedAt":%q},"HostConfig":{"RestartPolicy":{"Name":%q}}}`, restarts, oom, ago(d), policy)
+	}
+	day := 24 * time.Hour
+	for name, x := range map[string]struct {
+		c
+		only bool
+		want string
+	}{
+		"replaced long ago":        {c{"Exited (137) 2 weeks ago", facts(false, "no", 14*day, 0), "exited"}, false, ""},
+		"old, no facts":            {c{"Exited (137) 2 weeks ago", "", "exited"}, false, ""},
+		"old crash":                {c{"Exited (1) 3 days ago", facts(false, "no", 3*day, 0), "exited"}, false, ""},
+		"old, but asked for":       {c{"Exited (1) 3 days ago", facts(false, "no", 3*day, 0), "exited"}, true, "stopped with an error"},
+		"stopped by hand":          {c{"Exited (137) 2 minutes ago", facts(false, "unless-stopped", time.Minute, 0), "exited"}, false, ""},
+		"killed now":               {c{"Exited (137) 2 minutes ago", facts(false, "no", time.Minute, 0), "exited"}, false, "was killed"},
+		"out of memory":            {c{"Exited (137) 2 minutes ago", facts(true, "no", time.Minute, 0), "exited"}, false, "ran out of memory"},
+		"crashed now":              {c{"Exited (1) 2 minutes ago", facts(false, "always", time.Minute, 0), "exited"}, false, "stopped with an error"},
+		"crashed now, no facts":    {c{"Exited (1) About an hour ago", "", "exited"}, false, "stopped with an error"},
+		"seen during one restart":  {c{"Restarting (1) 1 second ago", facts(false, "always", 0, 1), "restarting"}, false, ""},
+		"restarts again and again": {c{"Restarting (1) 1 second ago", facts(false, "always", 0, 9), "restarting"}, false, "keeps restarting"},
+	} {
+		id := strings.Repeat("a", 64)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/containers/json":
+				fmt.Fprintf(w, `[{"Id":%q,"Names":["/web"],"Image":"x","State":%q,"Status":%q}]`, id, x.state, x.status)
+			case r.URL.Path == "/containers/"+id+"/json" && x.facts != "":
+				io.WriteString(w, x.facts)
+			default:
+				http.Error(w, "not allowed", 403)
+			}
+		}))
+		issues := newIssueStore(t.TempDir())
+		// v0.3.0 has reported it already, a moment ago.
+		issues.set("docker:web:stopped with an error", "Container web stopped with an error", "x")
+		var only []string
+		if x.only {
+			only = []string{"web"}
+		}
+		checkDocker(t.Context(), srv.Client(), srv.URL, only, issues)
+		got := ""
+		if list, _ := issues.list(); len(list) > 0 {
+			got = strings.TrimPrefix(list[0].Key, "docker:web:")
+		}
+		if got != x.want {
+			t.Errorf("%s: %q, not %q", name, got, x.want)
+		}
+		srv.Close()
+	}
+}
+
+// A crash that the agent saw stays open, however long it takes someone to look at it.
+func TestDockerCrashStaysOpen(t *testing.T) {
+	issues := newIssueStore(t.TempDir())
+	issues.set("docker:web:stopped with an error", "t", "d")
+	seen := time.Now().Add(-9 * 24 * time.Hour)
+	issues.open["docker:web:stopped with an error"].Last = seen
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/containers/json" {
+			fmt.Fprintf(w, `[{"Id":%q,"Names":["/web"],"State":"exited","Status":"Exited (1) 9 days ago"}]`, strings.Repeat("a", 64))
+			return
+		}
+		fmt.Fprintf(w, `{"State":{"FinishedAt":%q}}`, seen.Add(-time.Minute).UTC().Format(time.RFC3339Nano))
+	}))
+	defer srv.Close()
+	checkDocker(t.Context(), srv.Client(), srv.URL, nil, issues)
+	if list, _ := issues.list(); len(list) != 1 {
+		t.Error("it was closed")
 	}
 }
 

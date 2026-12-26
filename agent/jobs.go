@@ -5,13 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 )
@@ -109,8 +106,6 @@ func systemJob(options json.RawMessage) (jobFunc, error) {
 
 const dockerEvery = 15 * time.Second
 
-var exitCode = regexp.MustCompile(`^Exited \((\d+)\)`)
-
 func dockerJob(options json.RawMessage, p policy) (jobFunc, error) {
 	var o struct {
 		Containers []string `json:"containers"` // empty: all
@@ -150,66 +145,4 @@ func dockerClient(address string) (*http.Client, string, error) {
 		return client, "http://" + u.Host, nil
 	}
 	return nil, "", errors.New("the policy's docker address must be unix:///... or http://127.0.0.1:...")
-}
-
-func checkDocker(ctx context.Context, client *http.Client, base string, only []string, issues *issueStore) {
-	const offline = "docker"
-	var list []struct {
-		Names  []string
-		Image  string
-		State  string
-		Status string
-	}
-	// The one Docker call this agent makes. It only reads.
-	req, err := http.NewRequestWithContext(ctx, "GET", base+"/containers/json?all=1", nil)
-	if err == nil {
-		var res *http.Response
-		if res, err = client.Do(req); err == nil {
-			defer res.Body.Close()
-			if res.StatusCode != http.StatusOK {
-				err = fmt.Errorf("HTTP %d", res.StatusCode)
-			} else {
-				err = json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&list)
-			}
-		}
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if err != nil {
-		issues.set(offline, "Can't reach Docker", err.Error())
-		return
-	}
-	issues.resolve(offline)
-
-	bad := map[string]bool{}
-	for _, c := range list {
-		if len(c.Names) == 0 {
-			continue
-		}
-		name := strings.TrimPrefix(c.Names[0], "/")
-		if len(only) > 0 && !slices.Contains(only, name) {
-			continue
-		}
-		problem := ""
-		code := exitCode.FindStringSubmatch(c.Status)
-		switch {
-		case c.State == "restarting":
-			problem = "keeps restarting"
-		case c.State == "dead":
-			problem = "is dead"
-		case strings.Contains(c.Status, "(unhealthy)"):
-			problem = "is failing its health check"
-		// 130 and 143 mean that someone stopped it.
-		case c.State == "exited" && code != nil && !slices.Contains([]string{"0", "130", "143"}, code[1]):
-			problem = "stopped with an error"
-		}
-		if problem == "" {
-			continue
-		}
-		key := "docker:" + name + ":" + problem
-		bad[key] = true
-		issues.set(key, "Container "+name+" "+problem, c.Image+": "+c.Status)
-	}
-	issues.resolveIf(func(i *issue) bool { return strings.HasPrefix(i.Key, "docker:") && !bad[i.Key] })
 }

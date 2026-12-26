@@ -226,7 +226,13 @@ What it does besides the file:
 
 - **Logs:** adds the agent to the groups `adm` and `systemd-journal`, in a drop-in file of its service.
 - **Docker:** access to Docker's socket is as good as root. So a second small service,
-  `liberod-docker`, has that access and answers only one question: which containers are there? The agent asks it.
+  `liberod-docker`, has that access and answers only two questions: which containers are there, and why did this one
+  stop? For the second it passes on four fields: the out-of-memory flag, when it stopped, the restart policy and the
+  number of restarts. A container's environment, which often holds secrets, never reaches the agent.
+
+A stopped container is only reported if it stopped with an error in the last 24 hours, or while the agent was watching.
+One that Docker would have started again, but that someone stopped, isn't reported. To hear about a container however
+long ago it stopped, name it in the job's options.
 
 ### Checks
 
