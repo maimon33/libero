@@ -558,14 +558,14 @@ async function drawPast(id) {
 // ---- Memory: what people know about a machine. The AI may offer a note, but only a person saves one. ----
 function noteForm(agent, text, key, done) {
   const t = input(text), tick = el("input"), l = el("label", null, "check"), pattern = input(key), more = field("Reports that start like this. * stands for anything", pattern);
-  t.maxLength = 500; t.placeholder = "mosar-old-* are backups. They are meant to be stopped."; tick.type = "checkbox"; l.append(tick, "Send no messages about reports like this"); more.hidden = true; l.hidden = key.startsWith("event:"); tick.onchange = () => { more.hidden = !tick.checked; };
+  t.maxLength = 500; t.placeholder = "shop-old-* are backups. They are meant to be stopped."; tick.type = "checkbox"; l.append(tick, "Send no messages about reports like this"); more.hidden = true; l.hidden = key.startsWith("event:"); tick.onchange = () => { more.hidden = !tick.checked; };
   const save = button("Save note", async () => { if (await act(`/api/agents/${agent}/note`, { text: t.value, quiet: tick.checked ? pattern.value : "" })) done(); });
   return box("", field("Note", t), box("row", l), more, el("p", "The AI reads notes, so save only what you know is true. Quiet reports stay on the page.", "dim small"), save);
 }
 function drawNotes(id, notes) {
   const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-notes").replaceChildren();
   const list = notes.map((n) => box("", box("row", el("span", n.text, "grow"), n.quiet && el("span", "no messages: " + n.quiet, "tag"), el("span", `${n.actor}, ${date(n.at)}`, "when"), button("Delete", async () => { await act(`/api/notes/${n.id}/delete`, {}); drawPast(id); }, "danger"))));
-  const card = box("card", noteForm(id, "", "docker:mosar-old-*", () => drawPast(id))); card.style.marginTop = "10px"; card.firstChild.classList.add("stack");
+  const card = box("card", noteForm(id, "", "docker:shop-old-*", () => drawPast(id))); card.style.marginTop = "10px"; card.firstChild.classList.add("stack");
   $("a-notes").replaceChildren(el("h2", "Memory"), el("p", "What you know about this machine. The AI uses it, together with past reports and how they ended.", "dim"), list.length ? box("card list", ...list) : "", card);
 }
 
@@ -629,7 +629,7 @@ function buildReportForms(id) {
   const none = el("p", null, "dim"); none.append(r.agent_live ? "The AI is off for this agent. " : "This agent is gone, so the AI can't be asked here. ", r.agent_live ? link("#/agent/" + r.agent_id, "Choose a model and a credit") : "", r.agent_live ? ", or use Copy for AI at the top." : "Copy for AI still works.");
   const talk = box("card", ...(r.model ? [text, box("row", send, el("span", "It sees this page and your notes. It can't change anything.", "dim small"))] : [none]), r.checks.length ? box("row", el("span", "Run a check:", "small dim"), ...r.checks.map((c) => button(checkName(c), () => check(c, false)))) : "");
   talk.style.marginTop = "12px"; if (r.checks.length) talk.lastChild.style.marginTop = "14px"; $("r-ask").replaceChildren(talk);
-  const note = input(r.outcome_note); note.maxLength = 300; note.placeholder = "Replaced by kubeman-gateway";
+  const note = input(r.outcome_note); note.maxLength = 300; note.placeholder = "Replaced by shop-new";
   const how = (o, t) => { const b = button(t, async () => { if (await act(`/api/reports/${id}/outcome`, { outcome: o, note: note.value })) for (const x of all) x.setAttribute("aria-pressed", x === b); }); b.setAttribute("aria-pressed", r.outcome === o); return b; };
   const all = [how("fixed", "Fixed"), how("expected", "Expected"), how("false alarm", "False alarm")];
   const end = box("card stack", field("What was it? (optional)", note), box("row", ...all), el("p", "The AI sees this the next time the same is reported. Expected and False alarm also hide the report from your home page.", "dim small"));

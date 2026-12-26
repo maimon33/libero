@@ -255,9 +255,9 @@ that time, what happened in the 24 hours before, and how often the same was repo
   or change anything. It can offer one of the read-only checks that the machine allows, and you decide whether to run it.
 - **Copy for AI** copies the whole case as text for the AI you use elsewhere.
 - **How did it end?** Fixed, expected or a false alarm. The AI sees that the next time the same is reported.
-- **Notes** are what you know about a machine, such as "`mosar-old-*` are backups". A note can also stop the messages for
+- **Notes** are what you know about a machine, such as "`shop-old-*` are backups". A note can also stop the messages for
   some reports. Those stay on the agent's page. A pattern has to name a kind of report and more, such as
-  `docker:mosar-old-*`, so one note can't silence a whole machine.
+  `docker:shop-old-*`, so one note can't silence a whole machine.
 
 The memory is in the hub and not on the machine. The AI may offer a note, but only a person saves one: otherwise a line that
 someone plants in a log could teach it to look away. A thread is deleted together with its issue, 90 days after that is over

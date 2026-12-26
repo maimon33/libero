@@ -114,7 +114,7 @@ export function readAnswer(content: { type: string; text?: string; name?: string
 }
 
 /**
- * A pattern for reports that should send no messages, such as "docker:mosar-old-*". It must name a kind of
+ * A pattern for reports that should send no messages, such as "docker:shop-old-*". It must name a kind of
  * report and some of what follows, so that one pattern can't silence a whole machine.
  */
 export function quietError(pattern: string): string | null {
