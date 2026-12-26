@@ -1,0 +1,301 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Libero agent. In its home region, a Lambda function that reads and reports, on a schedule and for events.
+  In other regions, only rules that pass events on to the home region. It changes nothing in the account.
+
+Parameters:
+  HomeRegion: { Type: String, Default: "", Description: "Empty in the home region. Elsewhere, the region that has the function." }
+  Hub: { Type: String, Default: "", AllowedPattern: "^(https://[A-Za-z0-9.-]+)?$", Description: "The agents' address, from the page" }
+  Code: { Type: String, Default: "", NoEcho: true, Description: "Works once. Leave it as it is to keep the agent's identity." }
+  CodeBucket: { Type: String, Default: "" }
+  CodeKey: { Type: String, Default: "" }
+  Version: { Type: String, Default: dev }
+  EveryMinutes: { Type: Number, Default: 10, MinValue: 5, MaxValue: 60, Description: "How often it wakes up" }
+  # Each job gets its own read rights, and only if it is allowed here. The hub can't change this.
+  AllowSecurity: { Type: String, Default: "yes", AllowedValues: ["yes", "no"] }
+  AllowCosts: { Type: String, Default: "yes", AllowedValues: ["yes", "no"], Description: "About $0.60 a month for AWS Cost Explorer while the job is on" }
+  AllowResources: { Type: String, Default: "yes", AllowedValues: ["yes", "no"] }
+  AllowLive: { Type: String, Default: "yes", AllowedValues: ["yes", "no"] }
+  CreateTrail: { Type: String, Default: "no", AllowedValues: ["yes", "no"], Description: "Live alerts for logins and changes need a CloudTrail trail" }
+
+Conditions:
+  IsHome: !Equals [!Ref HomeRegion, ""]
+  IsOther: !Not [!Condition IsHome]
+  Live: !Equals [!Ref AllowLive, "yes"]
+  Security: !And [!Condition IsHome, !Or [!Equals [!Ref AllowSecurity, "yes"], !Condition Live]]
+  SecurityJob: !Equals [!Ref AllowSecurity, "yes"]
+  Costs: !And [!Condition IsHome, !Equals [!Ref AllowCosts, "yes"]]
+  Resources: !And [!Condition IsHome, !Equals [!Ref AllowResources, "yes"]]
+  Trail: !And [!Condition IsHome, !Equals [!Ref CreateTrail, "yes"]]
+
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Condition: IsHome
+    Properties:
+      Description: The Libero agent. Reads only, except for its own log and its own key.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: "sts:AssumeRole" }]
+      Policies:
+        - PolicyName: own-key-and-log
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/agent-key"
+              - Effect: Allow
+                Action: ["logs:CreateLogStream", "logs:PutLogEvents"]
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-agent:*"
+              - Effect: Allow
+                Action: "ec2:DescribeRegions"
+                Resource: "*"
+
+  SecurityPolicy:
+    Type: AWS::IAM::RolePolicy
+    Condition: Security
+    Properties:
+      RoleName: !Ref Role
+      PolicyName: security
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Live alerts look at a bucket that was just changed.
+          - Effect: Allow
+            Action: ["s3:GetAccountPublicAccessBlock", "s3:GetBucketPublicAccessBlock", "s3:GetBucketPolicyStatus", "s3:GetBucketAcl"]
+            Resource: "*"
+          - !If
+            - SecurityJob
+            - Effect: Allow
+              Action:
+                - "s3:ListAllMyBuckets"
+                - "iam:GetAccountSummary"
+                - "iam:ListUsers"
+                - "iam:ListAccessKeys"
+                - "iam:ListMFADevices"
+                - "iam:GetLoginProfile"
+                - "cloudtrail:DescribeTrails"
+                - "cloudtrail:GetTrailStatus"
+                - "ec2:DescribeSecurityGroups"
+                - "rds:DescribeDBInstances"
+                - "guardduty:ListDetectors"
+                - "guardduty:ListFindings"
+                - "guardduty:GetFindings"
+              Resource: "*"
+            - !Ref AWS::NoValue
+
+  CostsPolicy:
+    Type: AWS::IAM::RolePolicy
+    Condition: Costs
+    Properties:
+      RoleName: !Ref Role
+      PolicyName: costs
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Action: ["ce:GetCostAndUsage", "ce:GetCostForecast"], Resource: "*" }]
+
+  ResourcesPolicy:
+    Type: AWS::IAM::RolePolicy
+    Condition: Resources
+    Properties:
+      RoleName: !Ref Role
+      PolicyName: resources
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["ec2:DescribeVolumes", "ec2:DescribeAddresses", "rds:DescribeDBInstances", "acm:ListCertificates"]
+            Resource: "*"
+
+  Log:
+    Type: AWS::Logs::LogGroup
+    Condition: IsHome
+    Properties: { LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-agent", RetentionInDays: 14 }
+
+  Function:
+    Type: AWS::Lambda::Function
+    Condition: IsHome
+    DependsOn: Log
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-agent"
+      Description: The Libero agent for this account
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 256
+      Timeout: 300
+      Role: !GetAtt Role.Arn
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Environment:
+        Variables:
+          PARAMETER: !Sub "/${AWS::StackName}/agent-key"
+          VERSION: !Ref Version
+          EVERY_MINUTES: !Ref EveryMinutes
+          JOBS: !Join
+            - ","
+            - - !If [SecurityJob, aws-security, ""]
+              - !If [Costs, aws-costs, ""]
+              - !If [Resources, aws-resources, ""]
+              - !If [Live, aws-live, ""]
+
+  Retries:
+    Type: AWS::Lambda::EventInvokeConfig
+    Condition: IsHome
+    Properties: { FunctionName: !Ref Function, Qualifier: $LATEST, MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600 }
+
+  # Registers with the hub once, while the stack is being made.
+  Identity:
+    Type: AWS::CloudFormation::CustomResource
+    Condition: IsHome
+    Properties: { ServiceToken: !GetAtt Function.Arn, ServiceTimeout: 120, Hub: !Ref Hub, Code: !Ref Code }
+
+  Schedule:
+    Type: AWS::Events::Rule
+    Condition: IsHome
+    DependsOn: Identity
+    Properties:
+      Name: !Sub "${AWS::StackName}-schedule"
+      ScheduleExpression: !Sub "rate(${EveryMinutes} minutes)"
+      Targets: [{ Id: agent, Arn: !GetAtt Function.Arn, Input: '{"libero":"schedule"}' }]
+
+  MayStart:
+    Type: AWS::Lambda::Permission
+    Condition: IsHome
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${AWS::StackName}-*"
+
+  # In other regions, these rules pass events on to the home region, where the same rules start the function.
+  ForwardRole:
+    Type: AWS::IAM::Role
+    Condition: IsOther
+    Properties:
+      Description: Lets Libero's rules pass events on to its home region
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: events.amazonaws.com }, Action: "sts:AssumeRole" }]
+      Policies:
+        - PolicyName: forward
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: "events:PutEvents"
+                Resource: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default"
+
+  ChangesRule:
+    Type: AWS::Events::Rule
+    Condition: Live
+    Properties:
+      Name: !Sub "${AWS::StackName}-changes"
+      EventPattern:
+        detail-type: ["AWS API Call via CloudTrail"]
+        detail:
+          eventSource: ["iam.amazonaws.com", "cloudtrail.amazonaws.com", "guardduty.amazonaws.com", "s3.amazonaws.com", "ec2.amazonaws.com"]
+          eventName:
+            - CreateUser
+            - CreateAccessKey
+            - CreateLoginProfile
+            - DeactivateMFADevice
+            - AttachUserPolicy
+            - AttachRolePolicy
+            - AttachGroupPolicy
+            - PutUserPolicy
+            - PutRolePolicy
+            - PutGroupPolicy
+            - StopLogging
+            - DeleteTrail
+            - DeleteDetector
+            - UpdateDetector
+            - PutBucketPolicy
+            - PutBucketAcl
+            - PutBucketPublicAccessBlock
+            - DeleteBucketPublicAccessBlock
+            - AuthorizeSecurityGroupIngress
+            - RunInstances
+          errorCode: [{ exists: false }]
+      Targets:
+        - !If
+          - IsHome
+          - { Id: agent, Arn: !GetAtt Function.Arn }
+          - { Id: home, Arn: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default", RoleArn: !GetAtt ForwardRole.Arn }
+
+  LoginRule:
+    Type: AWS::Events::Rule
+    Condition: Live
+    Properties:
+      Name: !Sub "${AWS::StackName}-logins"
+      EventPattern:
+        # AWS writes this name in two ways.
+        detail-type: ["AWS Console Sign In via CloudTrail", "AWS Console Signin via CloudTrail"]
+      Targets:
+        - !If
+          - IsHome
+          - { Id: agent, Arn: !GetAtt Function.Arn }
+          - { Id: home, Arn: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default", RoleArn: !GetAtt ForwardRole.Arn }
+
+  ComputeRule:
+    Type: AWS::Events::Rule
+    Condition: Live
+    Properties:
+      Name: !Sub "${AWS::StackName}-compute"
+      EventPattern:
+        $or:
+          - detail-type: ["GuardDuty Finding", "AWS Health Event", "EC2 Spot Instance Interruption Warning", "EC2 Instance Launch Unsuccessful"]
+          - detail-type: ["EC2 Instance State-change Notification"]
+            detail: { state: [running, stopped, terminated] }
+          - detail-type: ["ECS Deployment State Change"]
+            detail: { eventName: [SERVICE_DEPLOYMENT_FAILED] }
+          - detail-type: ["ECS Task State Change"]
+            detail: { lastStatus: [STOPPED], stopCode: [TaskFailedToStart, EssentialContainerExited] }
+      Targets:
+        - !If
+          - IsHome
+          - { Id: agent, Arn: !GetAtt Function.Arn }
+          - { Id: home, Arn: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default", RoleArn: !GetAtt ForwardRole.Arn }
+
+  # Optional. Stays when the stack is deleted, because it is the record of who did what.
+  TrailBucket:
+    Type: AWS::S3::Bucket
+    Condition: Trail
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration: { Rules: [{ Id: old, Status: Enabled, ExpirationInDays: 365 }] }
+  TrailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: Trail
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref TrailBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: "s3:GetBucketAcl"
+            Resource: !GetAtt TrailBucket.Arn
+            Condition: { StringEquals: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}" } }
+          - Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: "s3:PutObject"
+            Resource: !Sub "${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*"
+            Condition: { StringEquals: { "s3:x-amz-acl": bucket-owner-full-control, "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}" } }
+  TrailItself:
+    Type: AWS::CloudTrail::Trail
+    Condition: Trail
+    DependsOn: TrailBucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties: { TrailName: !Ref AWS::StackName, S3BucketName: !Ref TrailBucket, IsLogging: true, IsMultiRegionTrail: true, IncludeGlobalServiceEvents: true, EnableLogFileValidation: true }
+
+Outputs:
+  Fingerprint:
+    Condition: IsHome
+    Description: Compare this with the page before you approve the agent
+    Value: !GetAtt Identity.Fingerprint

@@ -510,6 +510,56 @@ test("stored data: counted, deleted on request, and never at the cost of a limit
   assert.equal(await act(a.id, "revoke"), 200);
 });
 
+/** A signed report, as an agent that sleeps between its runs sends it. */
+async function reportAs(a, value, over = {}) {
+  const body = JSON.stringify({ v: 1, ...value }), nonce = over.nonce ?? b64(randomBytes(24)), time = String(Math.floor(Date.now() / 1000) + (over.skew ?? 0));
+  const text = `${over.purpose ?? "libero-report-v1"}\n${DEV}\n${a.id}\n${time}\n${nonce}\n${createHash("sha256").update(body).digest("hex")}`;
+  const res = await fetch(DEV + "/agent/report", { method: "POST", body: over.body ?? body, headers: {
+    "Content-Type": "application/json", "X-Libero-Agent": a.id, "X-Libero-Time": time, "X-Libero-Nonce": nonce, "X-Libero-Signature": (over.key ?? a.key).sign(text) } });
+  return { status: res.status, ...(await res.json()) };
+}
+
+test("scheduled agents: signed reports, each once, and only about their own jobs", async () => {
+  const waiting = await enrolled("sleeper-new", false), a = await enrolled("sleeper"), other = await enrolled("sleeper-2");
+  assert.equal((await reportAs(waiting, {})).status, 423);
+  for (const over of [{ key: other.key }, { skew: 600 }, { skew: -600 }, { purpose: "libero-model-v1" }, { nonce: "short" }, { body: '{"v":1,"plan":false}' }]) {
+    assert.equal((await reportAs(a, {}, over)).status, 401, Object.keys(over)[0]);
+  }
+  const nonce = b64(randomBytes(24));
+  assert.equal((await reportAs(a, {}, { nonce })).status, 200);
+  assert.equal((await reportAs(a, {}, { nonce })).status, 401, "used once");
+  const ok = async (v) => { const r = await reportAs(a, v); assert.equal(r.status, 200); return r; };
+  const mine = async () => (await state()).issues.filter((i) => i.agent_id === a.id).map((i) => i.title).sort();
+  const sec = (...keys) => ({ job: "aws-security", issues: keys.map((k) => ({ key: `aws-security:${k}`, title: k, detail: "d" })) });
+  await ok({ done: [sec("not-assigned")], events: [{ id: "e0", key: "aws-live:x", title: "not assigned", detail: "" }] });
+  assert.deepEqual(await mine(), []);
+
+  assert.equal(await act(a.id, "assignment", { ...PLAN, model: null, jobs: [{ job: "aws-security" }, { job: "aws-costs" }, { job: "aws-live" }] }), 200);
+  const first = await ok({ plan: true });
+  assert.deepEqual(first.jobs.map((j) => [j.job, j.last_run]), [["aws-security", 0], ["aws-costs", 0], ["aws-live", 0]]);
+  await ok({ done: [{ job: "aws-costs", issues: [{ key: "aws-costs:budget", title: "budget", detail: "" }, { key: "aws-security:port:x", title: "of another job", detail: "" }] }, sec("port:eu-1:a", "port:eu-2:b", "mfa:c")] });
+  await ok({ events: [{ id: "e1", key: "aws-live:e1", title: "root", detail: "" }, { id: "e1", key: "aws-live:e1", title: "root", detail: "" }] });
+  assert.deepEqual(await mine(), ["budget", "mfa:c", "port:eu-1:a", "port:eu-2:b", "root"]);
+  await ok({ done: [{ ...sec(), unsure: ["eu-2"] }] });
+  assert.deepEqual(await mine(), ["budget", "port:eu-2:b", "root"], "only what was looked at is over");
+  await ok({ done: [{ ...sec(), partial: true }] });
+  assert.deepEqual(await mine(), ["budget", "port:eu-2:b", "root"]);
+  assert.ok((await ok({ plan: true })).jobs.find((j) => j.job === "aws-security").last_run > 0);
+
+  // Normal activity must not use up the room for real alerts.
+  for (let i = 0; i < 20; i++) await ok({ events: Array.from({ length: 10 }, (_, n) => ({ id: `n${i}-${n}`, note: true, title: `started ${i}-${n}` })) });
+  await ok({ events: [{ id: "e2", key: "aws-live:e2", title: "after the noise", detail: "" }] });
+  const alerts = (await state()).alerts.filter((x) => x.agent_id === a.id);
+  assert.equal(alerts.filter((x) => x.kind === "activity").length, 100);
+  assert.ok(alerts.some((x) => x.kind === "issue" && x.title === "after the noise"));
+
+  await ok({ status: { platform: "aws", every_s: 1e9, account: "123456789012" }, cost: { month: 5, forecast: "x", days: [{ day: "2026-12-01", usd: 1 }, { day: "<b>", usd: 1 }], top: [{ name: "EC2", usd: 1 }] } });
+  const now = await agentNamed("sleeper");
+  assert.deepEqual([now.state, now.status.every_s, now.facts.cost.forecast, now.facts.cost.days.length], ["online", 7200, null, 1], "it can't ask to never be missed");
+  assert.equal(await act(a.id, "revoke"), 200);
+  assert.equal((await reportAs(a, {})).status, 410);
+});
+
 test("notifications: right channel, right agent, no leaks, no noise", async () => {
   const got = [];
   let refuse = 0;

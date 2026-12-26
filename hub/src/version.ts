@@ -1,5 +1,5 @@
 /** The newest agent. Change it together with each release: the release workflow checks that they match. */
-export const LATEST = "v0.2.1";
+export const LATEST = "v0.3.0";
 
 /** True only for a released version that is lower than the newest one. */
 export function isOld(version: string | null | undefined): boolean {

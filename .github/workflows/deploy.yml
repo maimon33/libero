@@ -49,7 +49,7 @@ jobs:
           diff go.sum "$GITHUB_WORKSPACE/agent/go.sum"
           diff go.mod "$GITHUB_WORKSPACE/agent/go.mod"
       - name: Scripts
-        run: shellcheck install.sh install-k8s.sh setup-hub.sh deploy/*.sh
+        run: shellcheck install.sh install-k8s.sh install-aws.sh allow.sh setup-hub.sh deploy/*.sh
       - name: Agent
         working-directory: agent
         run: |
@@ -60,6 +60,15 @@ jobs:
         run: |
           npm ci
           npm run check
+          npm test
+      - name: AWS agent, against a simulated AWS
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          . "$RUNNER_TEMP/venv/bin/activate"
+          pip install -q 'moto[server,ec2,s3,ssm,iam,rds]==5.*' 'cfn-lint==1.*'
+          cfn-lint --ignore-checks W1030 --regions us-east-1 eu-west-1 --template aws/libero.yaml
+          cd aws
+          npm ci
           npm test
 
   windows:
@@ -198,6 +207,7 @@ jobs:
       - name: Build
         run: |
           ./deploy/build.sh
+          ./deploy/build-aws.sh
           cd dist
           for arch in amd64 arm64; do
             tar --owner=0 --group=0 -czf "libero-agent-linux-$arch.tar.gz" "linux-$arch"
@@ -219,4 +229,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$VERSION" dist/*.tar.gz dist/*.zip dist/liberod-k8s.yaml dist/SHA256SUMS --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"
+        run: gh release create "$VERSION" dist/*.tar.gz dist/*.zip dist/liberod-k8s.yaml dist/libero-aws.yaml dist/SHA256SUMS --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"

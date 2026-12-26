@@ -74,6 +74,10 @@ try {
   await until("online after the update", async () => { const x = await agent(); return x.id === a.id && x.state === "online"; });
   const own = (await agent()).status;
   assert.ok(own.self_mem > 1e6 && own.self_cpu_s >= 0 && own.self_disk > 1e6, JSON.stringify(own));
+  // The line that the page shows for a job.
+  assert.match(ps(`& ([scriptblock]::Create((Get-Content -Raw '${join(root, "allow.ps1")}'))) websites --site intranet.example.com`), /now allows: system, websites/);
+  assert.match(ps("Get-Content -Raw 'C:\\Program Files\\Libero\\policy.json'"), /intranet\.example\.com/);
+  await until("online after the change", async () => (await agent()).state === "online");
   failed = false;
   console.log("Windows install works.");
 } finally {

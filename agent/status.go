@@ -15,6 +15,8 @@ type status struct {
 	Version       string   `json:"version"`
 	CPUs          int      `json:"cpus"`
 	Job           string   `json:"job"`
+	Allows        []string `json:"allows"` // jobs in the policy
+	Platform      string   `json:"platform,omitempty"`
 	Checks        []string `json:"checks"` // what the policy lets the hub ask for
 	ConfigVersion int      `json:"config_version"`
 	UptimeS       *float64 `json:"uptime_s,omitempty"`
@@ -29,6 +31,9 @@ type status struct {
 func collect() status {
 	host, _ := os.Hostname()
 	s := status{V: 1, Type: "status", Hostname: host, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: version, CPUs: runtime.NumCPU()}
+	if os.Getenv("LIBERO_K8S_SECRET") != "" {
+		s.Platform = "k8s"
+	}
 	s.platform()
 	return s
 }
