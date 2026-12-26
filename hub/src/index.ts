@@ -1,6 +1,6 @@
 import { requireAdmin, type Env } from "./auth";
 import { parseAssignment } from "./assignment";
-import { modelCall } from "./gateway";
+import { modelCall, signedCall } from "./gateway";
 import { MODELS } from "./models";
 import { LATEST } from "./version";
 import { parseChannel } from "./notify";
@@ -10,6 +10,7 @@ export { Hub } from "./hub";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MAX_BODY = 16_384;
+const MAX_REPORT = 65_536;
 
 export default {
   async fetch(request, env): Promise<Response> {
@@ -31,6 +32,7 @@ export default {
         publicKey: str(body.public_key),
         boxKey: str(body.box_key),
         signature: str(body.signature),
+        platform: str(body.platform),
       });
       return result.ok ? json({ agent_id: result.agent_id, name: result.name }) : json({ error: result.error }, 403);
     }
@@ -38,6 +40,15 @@ export default {
     if (url.pathname === "/agent/model" && request.method === "POST") {
       if (!UUID.test(request.headers.get("X-Libero-Agent") ?? "")) return json({ error: "unknown agent" }, 403);
       return modelCall(request, env, hub);
+    }
+
+    // Agents that only wake up now and then, such as the AWS Lambda, send a signed report instead of connecting.
+    if (url.pathname === "/agent/report" && request.method === "POST") {
+      if (!UUID.test(request.headers.get("X-Libero-Agent") ?? "")) return json({ error: "unknown agent" }, 403);
+      const signed = await signedCall(request, MAX_REPORT);
+      if (!signed) return json({ error: "bad size" }, 413);
+      const { status, body } = await hub.report(signed.call, signed.text);
+      return json(body, status);
     }
 
     // The agents' own address has no login page in front of it, so nothing else exists there.
@@ -49,12 +60,12 @@ export default {
 
     if (request.method === "GET") {
       if (url.pathname === "/") return html();
-      if (url.pathname === "/api/state") return json({ admin, agent_url: env.AGENT_URL || url.origin, latest: LATEST, models: Object.keys(MODELS), ...(await hub.state()) });
+      if (url.pathname === "/api/state") return json({ admin, agent_url: env.AGENT_URL || url.origin, latest: LATEST, models: Object.keys(MODELS), ...((await hub.state()) as object) });
       const detail = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
       if (detail) return json(await hub.history(detail[1]!, Number(url.searchParams.get("days"))));
       if (url.pathname === "/api/storage") return json(await hub.storage());
       const check = url.pathname.match(/^\/api\/checks\/(\d{1,15})$/);
-      if (check) return json({ check: await hub.check(Number(check[1])) });
+      if (check) return json({ check: (await hub.check(Number(check[1]))) as object | null });
       return json({ error: "not found" }, 404);
     }
 
@@ -90,6 +101,7 @@ export default {
 
       const [, id, action] = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/([a-z-]+)$/) ?? [];
       if (id && action === "approve") return done(await hub.approve(id, str(body.fingerprint), admin));
+      if (id && action === "run") return done(await hub.runSoon(id, admin));
       if (id && action === "revoke") return done(await hub.revoke(id, admin));
       if (id && action === "assignment") {
         const assignment = parseAssignment(body);

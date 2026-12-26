@@ -38,6 +38,8 @@ button.destroy { background: var(--bad); border-color: var(--bad); color: var(--
 .plot .ends { display: flex; justify-content: space-between; margin-top: 4px; } .tip { font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; max-height: 260px; } table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } td, th { text-align: left; padding: 3px 18px 3px 0; font-weight: 400; } th { color: var(--dim); }
 summary { cursor: pointer; } pre.out { white-space: pre; overflow-x: auto; max-height: 420px; margin: 10px 0 0; } button[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+.info { width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; color: var(--dim); } .how { margin: 10px 0 2px; padding: 12px; background: var(--bg); border-radius: 8px; } .how pre { background: var(--card); border: 1px solid var(--line); } .how .row { margin-bottom: 10px; } .how input { width: 210px; }
+.bars { display: flex; align-items: flex-end; gap: 2px; height: 120px; border-bottom: 1px solid var(--line); } .bars span { flex: 1; height: 100%; display: flex; align-items: flex-end; } .bars i { flex: 1; min-height: 1px; background: var(--plot); border-radius: 4px 4px 0 0; } .bars span:hover i { opacity: .7; }
 .head { margin: 32px 0 12px; } .head h2 { margin: 0 auto 0 0; }
 .need { border-left: 4px solid var(--bad); border-radius: 4px 12px 12px 4px; } .need.ask { border-left-color: var(--warn); }
 .detail { font: 13px/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
@@ -134,14 +136,17 @@ const RAW = "https://raw.githubusercontent.com/maimon33/libero/main/";
 const TARGETS = {
   linux: { label: "Linux", note: "Run it in a terminal on the server. Needs systemd and sudo.", command: (hub, code) => `curl -fsSL ${RAW}install.sh | sudo sh -s -- ${hub} ${code}` },
   windows: { label: "Windows", note: "Run it in PowerShell as administrator.", command: (hub, code) => `& ([scriptblock]::Create((irm ${RAW}install.ps1))) ${hub} ${code}` },
+  aws: { label: "AWS account (Lambda)", note: "Open AWS CloudShell in the region you use most, signed in as an administrator, and paste it. It shows the account and asks before it makes anything. The fingerprint is printed at the end.", command: (hub, code) => `curl -fsSL ${RAW}install-aws.sh | sh -s -- ${hub} ${code}` },
   k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
 };
-const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor" };
+const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor", "aws-live": "AWS live alerts", "aws-security": "AWS security", "aws-costs": "AWS costs", "aws-resources": "AWS resources" };
+const isAws = (a) => a.status?.platform === "aws";
 const jobNames = (a) => a.assignment.jobs.map((j) => JOBS[j.job]).join(", ") || "No job yet";
 const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of", logs: "Last logs of" };
 const checkName = (what) => { const i = what.indexOf(":"); return i < 0 ? CHECKS[what] || what : `${CHECKS[what.slice(0, i)] || what.slice(0, i)} ${what.slice(i + 1)}`; };
 const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up", restart: "Machine restarted", outdated: "Agent out of date" };
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const ALL_KINDS = { ...KINDS, activity: "Normal activity" }; // the last one is never sent
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "asked for a full run of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -234,7 +239,7 @@ async function open() {
   await draw();
 }
 
-const stateOf = (a) => el("span", a.state, "state " + (a.state === "online" ? "online" : a.state === "offline" ? "offline" : "late"));
+const stateOf = (a) => el("span", isAws(a) && a.state === "online" ? "on schedule" : isAws(a) && !a.last_seen ? "waiting for its first run" : a.state, "state " + (a.state === "online" ? "online" : a.state === "offline" ? "offline" : "late"));
 const refused = (a) => /refused|can't/.test(a.status?.job || "");
 function meter(label, used, total) {
   const n = used == null || !total ? null : Math.round(100 * used / total);
@@ -251,7 +256,7 @@ function issueCard(x, showAgent) {
 
 async function approvalCard(a) {
   const print = await fingerprint(a);
-  return box("card need ask", el("p", `${a.name} enrolled ${ago(last.now - a.created_at)}. Is this the fingerprint shown on that machine?`), el("p", print, "fp"),
+  return box("card need ask", el("p", `${a.name} enrolled ${ago(last.now - a.created_at)}. Is this the fingerprint ${isAws(a) ? "that the installer printed? It is also under Outputs of the CloudFormation stack libero." : "shown on that machine?"}`), el("p", print, "fp"),
     box("row", button("It matches, approve", () => act(`/api/agents/${a.id}/approve`, { fingerprint: print }), "primary"), button("Reject", () => danger({ title: `Reject ${a.name}?`, action: "Reject", run: () => act(`/api/agents/${a.id}/revoke`, {}),
       points: ["It never gets access to the hub.", "To add that machine later, you need a new code."] }), "danger")));
 }
@@ -279,12 +284,14 @@ async function drawHome() {
     const name = el("strong", a.name, "grow");
     card.append(box("row", name, a.muted_until && el("span", "muted", "tag"), stateOf(a)),
       el("p", refused(a) ? "Job refused by this machine" : jobNames(a) + (a.state === "online" && st.uptime_s != null ? `, up ${span(st.uptime_s)}` : ""), refused(a) ? "late small" : "dim small"),
-      meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total),
+      ...(isAws(a) ? costLines(a) : [meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total)]),
       box("row dim small", el("span", n ? plural(n, "open issue") : "No open issues", "grow" + (n ? " offline" : "")), el("span", plan.model ? `${usd(a.today.spent)} of ${usd(plan.daily_budget_usd)}` : "")));
     card.lastChild.style.marginTop = "10px";
     return card;
   }));
 }
+
+const costLines = (a) => { const c = a.facts?.cost, line = (k, v) => box("row small", el("span", k, "grow dim"), el("span", v)); return [line("Spent this month", c ? usd(c.month ?? 0) : "–"), line("Expected in all", c?.forecast == null ? "–" : usd(c.forecast))]; };
 
 // ---- Alerts ----
 function drawAlerts() {
@@ -292,7 +299,7 @@ function drawAlerts() {
   // Agents that are gone keep their old alerts, so take names from both.
   const names = new Map([...s.alerts.map((a) => [a.agent_id, a.agent_name]), ...s.agents.map((a) => [a.id, a.name])]);
   const fill = (p, list, value) => { if (document.activeElement === p && p.options.length) return; p.replaceChildren(...pick(list, "").options); p.value = value; };
-  fill(agentPick, [["", "All agents"], ...[...names].sort((a, b) => a[1].localeCompare(b[1]))], agent); fill(kindPick, [["", "All types"], ...Object.entries(KINDS)], kind);
+  fill(agentPick, [["", "All agents"], ...[...names].sort((a, b) => a[1].localeCompare(b[1]))], agent); fill(kindPick, [["", "All types"], ...Object.entries(ALL_KINDS)], kind);
   const note = $("al-note");
   if (s.channels.length) note.textContent = `Also sent by ${[...new Set(s.channels.map((c) => c.type))].join(", ")}. The last 200 are shown.`;
   else note.replaceChildren("Alerts are only shown here for now. ", link("#/settings", "Send them to Slack, Telegram, email or a webhook"));
@@ -300,7 +307,7 @@ function drawAlerts() {
   $("al-list").replaceChildren(...(list.length ? list.map(alertRow) : [el("div", agent || kind ? "Nothing matches this filter." : "No alerts yet.", "empty")]));
 }
 function alertRow(a) {
-  return box("", box("row", box("grow", link("#/agent/" + a.agent_id, a.agent_name), document.createTextNode(": " + a.title)), el("span", KINDS[a.kind], "tag"), el("span", new Date(a.at).toLocaleString(), "when")),
+  return box("", box("row", box("grow", link("#/agent/" + a.agent_id, a.agent_name), document.createTextNode(": " + a.title)), el("span", ALL_KINDS[a.kind], "tag"), el("span", new Date(a.at).toLocaleString(), "when")),
     a.detail && el("p", a.detail, "dim small"));
 }
 $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
@@ -308,6 +315,7 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 // ---- One agent ----
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
+  if (a && isAws(a)) return drawAws(a);
   if (!a) { $("a-end")?.remove(); $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-past"]) $(x).replaceChildren(); return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
@@ -336,12 +344,77 @@ function muteRow(a) {
     : box("row small", el("span", "Mute its messages for", "dim"), ...[[60, "1 hour"], [480, "8 hours"], [1440, "1 day"], [10080, "1 week"]].map(([m, t]) => button(t, () => mute(m))));
   if (row) row.style.margin = "0 0 14px"; return row || "";
 }
-const targetOf = (a) => (a.status?.os === "windows" ? "windows" : a.assignment.jobs.some((j) => j.job === "kubernetes") ? "k8s" : "linux");
+const targetOf = (a) => (isAws(a) ? "aws" : a.status?.platform === "k8s" ? "k8s" : a.status?.os === "windows" ? "windows" : a.assignment.jobs.some((j) => j.job === "kubernetes") ? "k8s" : "linux");
 function updateCard(a) {
   const st = a.status, target = targetOf(a);
-  const cmd = el("pre", TARGETS[target].command(last.agent_url, "").trim());
-  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. Run this on the machine; it keeps its identity.`), cmd, copier("Copy command", () => cmd.textContent));
+  const plain = target === "aws" ? `curl -fsSL ${RAW}install-aws.sh | sh` : TARGETS[target].command(last.agent_url, "").trim();
+  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. ${target === "aws" ? `Run this in AWS CloudShell in ${st.region}. It keeps its identity and jobs.` : "It keeps its identity."}`),
+    ...(target === "linux" || target === "windows" ? [runner(target, () => plain)] : [el("pre", plain), copier("Copy command", () => plain)]));
   card.style.marginBottom = "12px"; return card;
+}
+
+// ---- Commands for a machine: run there, or sent to it by AWS Systems Manager ----
+const quote = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`);
+let via = "direct", instance = "";
+/** `command` is asked again whenever something changes, so it follows what is typed in the form. */
+function runner(target, command) {
+  const cmd = el("pre"), note = el("p", "", "dim small"), id = input(instance), where = box("row", el("span", "Instance ID", "small"), id), tabs = {};
+  id.placeholder = "i-0123456789abcdef0"; id.setAttribute("aria-label", "Instance ID");
+  const show = () => {
+    const plain = command(), ssm = via === "ssm", windows = target === "windows"; where.hidden = !ssm;
+    for (const [k, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", k === via);
+    cmd.textContent = !plain ? "Fill in the fields above first." : !ssm ? plain :
+      `aws ssm send-command --instance-ids ${quote(instance || "INSTANCE_ID")} --document-name ${windows ? "AWS-RunPowerShellScript" : "AWS-RunShellScript"} --parameters ${quote(JSON.stringify({ commands: [plain.replace("| sudo sh", "| sh")] }))}`;
+    note.textContent = ssm ? "Run it where the AWS CLI is signed in, such as CloudShell. The machine must be managed by Systems Manager. The command stays in its history." : windows ? "Run it on the machine, in PowerShell as administrator." : "Run it on the machine.";
+  };
+  for (const [k, t] of [["direct", "On the machine"], ["ssm", "Through AWS SSM"]]) tabs[k] = button(t, () => { via = k; show(); });
+  id.oninput = () => { instance = id.value.trim(); show(); };
+  const all = box("", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
+}
+/** What each job may touch, and the line that allows it on the machine. */
+const allowLine = (target, args) => target === "windows" ? `& ([scriptblock]::Create((irm ${RAW}allow.ps1))) ${args.join(" ")}` : `curl -fsSL ${RAW}allow.sh | sudo sh -s -- ${args.map(quote).join(" ")}`;
+const NEEDS = {
+  system: "Reads load, memory and disk use. It needs no extra rights and is allowed from the start.",
+  websites: "Opens public addresses from this machine. To check a private one, its host has to be allowed. The command allows the hosts of the addresses you entered.",
+  logs: "Reads only the files and services that you allow. The command adds those you entered, and lets the agent's user read them through the groups adm and systemd-journal.",
+  docker: "Only sees the list of containers. The command starts a small service that answers that one question, so the agent never gets access to Docker itself.",
+  kubernetes: "Its role may only list pods and nodes. The installer sets that up, so there is nothing to run.",
+  "aws-live": "Rules in every region pass on logins, risky changes, GuardDuty findings and crashes. Most of these need a CloudTrail trail. The function may also check whether a bucket is public.",
+  "aws-security": "Reads security settings only: users and their MFA, security groups, whether buckets are public, trails, databases and GuardDuty findings. It can't read your data. Runs every hour.",
+  "aws-costs": "Reads your spending from Cost Explorer once a day. That takes two requests, and AWS charges $0.01 for each request, so about $0.60 a month.",
+  "aws-resources": "Lists disks, IP addresses, databases and certificates. Runs every 6 hours.",
+};
+
+// ---- An AWS account ----
+function drawAws(a) {
+  const st = a.status || {}, t = a.today, plan = a.assignment, c = a.facts?.cost, fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
+  const next = a.last_seen && st.every_s ? a.last_seen + st.every_s * 1000 - last.now : null, id = a.id;
+  $("a-head").replaceChildren(box("row", el("h1", a.name), stateOf(a)), el("p", jobNames(a), "dim"), muteRow(a), ...(a.old ? [updateCard(a)] : []), ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []),
+    box("card", box("fields", fact("Last run", a.last_seen ? ago(last.now - a.last_seen) : "not yet"), fact("Next run", next == null ? "–" : next > 0 ? `in about ${plural(Math.ceil(next / 60000), "minute")}` : "any moment"), fact("AWS account", st.account || "–"),
+      fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString())),
+      box("row", button("Do a full run next time", () => act(`/api/agents/${id}/run`, {})), el("span", "It sleeps between runs, so changes also wait for the next one. Live alerts don't.", "dim small"))));
+  const issues = last.issues.filter((x) => x.agent_id === id);
+  $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...issues.map((x) => issueCard(x, false))) : el("p", "None.", "dim"));
+  const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
+  const ran = (job) => (a.runs?.[job] ? ago(last.now - a.runs[job]) : "not yet");
+  $("a-facts").replaceChildren(el("h2", "Agent"), box("card facts", fact("Birthday", `${date(a.created_at)} (${span((last.now - a.created_at) / 1000)} old)`), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"), fact("Home region", st.region || "–"), fact("Regions checked", st.regions ?? "–"),
+    fact("Version", st.version || "–"), fact("Wakes up every", st.every_s ? plural(st.every_s / 60, "minute") : "–"), fact("Last run took", st.run_ms == null ? "–" : (st.run_ms / 1000).toFixed(1) + "s"),
+    ...plan.jobs.filter((j) => j.job !== "aws-live").map((j) => fact(JOBS[j.job] + " ran", ran(j.job))), box("", el("div", "Fingerprint", "dim small"), print)));
+  $("a-checks").replaceChildren();
+  if (!plan.jobs.some((j) => j.job === "aws-costs")) return $("a-history").replaceChildren();
+  if (!c) return $("a-history").replaceChildren(el("h2", "Costs"), el("p", "Not read yet.", "dim"));
+  // Keep the chart while someone points at it.
+  if ($("a-history").dataset.at === `${id}${c.at}` && $("a-history").childElementCount) return;
+  $("a-history").dataset.at = `${id}${c.at}`;
+  const high = Math.max(0.01, ...c.days.map((d) => d.usd)), rest = `highest ${usd(high)}`, tip = el("span", rest, "tip dim"), nice = (d) => new Date(d + "T00:00Z").toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+  const bars = box("bars", ...c.days.map((d) => { const b = el("i"), s = el("span"); b.style.height = Math.max(0, 100 * d.usd / high) + "%"; s.append(b); s.onpointerenter = () => { tip.textContent = `${usd(d.usd)} on ${nice(d.day)}`; }; return s; }));
+  bars.onpointerleave = () => { tip.textContent = rest; }; bars.setAttribute("role", "img"); bars.setAttribute("aria-label", `Spending per day, ${rest}`);
+  const tr = (cell, list) => { const r = el("tr"); r.append(...list.map((v) => el(cell, v))); return r; }, table = el("table"), top = el("table"), more = el("details", null, "small dim");
+  table.append(tr("th", ["Day", "Spent"]), ...[...c.days].reverse().map((d) => tr("td", [nice(d.day), usd(d.usd)]))); more.append(el("summary", "Show as a table"), box("scroll", table)); more.style.marginTop = "10px";
+  top.append(tr("th", ["Service", "This month"]), ...c.top.map((s) => tr("td", [s.name, usd(s.usd)])));
+  const chart = box("card plot", box("top", el("strong", "Spending per day"), tip), bars, box("ends dim small", el("span", c.days.length ? nice(c.days[0].day) : ""), el("span", c.days.length ? nice(c.days.at(-1).day) : "")), more);
+  $("a-history").replaceChildren(el("h2", "Costs"), box("card facts", fact("Spent this month", usd(c.month ?? 0)), fact("Expected in all", c.forecast == null ? "too early to say" : usd(c.forecast)), fact("Read", ago(last.now - c.at))), chart, box("card scroll", top), el("p", "Without tax and credits. AWS completes a day's costs about a day later.", "dim small"));
+  for (const x of $("a-history").children) if (x.classList.contains("card")) x.style.marginBottom = "10px";
 }
 
 // ---- History: one small chart for each measure, never two scales in one ----
@@ -396,8 +469,9 @@ function drawChecks(id, past) {
     }
   };
   list.hidden = !past.checks.length; list.style.marginTop = "10px";
-  const how = a.old ? "Update the agent first." : a.status?.os === "windows" ? "Not available on Windows yet." : 'This machine allows none. To allow some, add for example "checks": ["disk", "processes", "ports", "service", "logs"] to its /etc/libero/policy.json, and restart liberod. The last two cover the services in "log_units".';
-  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : el("p", how, "dim"), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
+  const how = a.old ? "Update the agent first." : a.status?.platform === "k8s" || a.status?.os === "windows" ? "Not available here yet." : "This machine allows none. This command allows disk use, top processes and open ports. For a service's status and logs, add: service logs --unit nginx";
+  const canAllow = !offered.length && !a.old && targetOf(a) === "linux";
+  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : box("", el("p", how, "dim"), canAllow && runner("linux", () => allowLine("linux", ["checks", "disk", "processes", "ports"]))), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
 }
 const STORED = { history: ["Memory, disk and load history", "The charts start again from now."], checks: ["Check answers", "The answers to all checks of this agent are deleted."],
   alerts: ["Alerts and past issues", "Issues that are open now stay, and so do messages that still have to be sent."], usage: ["AI call records", "Records before today are deleted. Today's stay, because they count towards the daily credit."] };
@@ -405,9 +479,9 @@ function drawStored(id, stored) {
   const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-stored").replaceChildren();
   const purge = (what, title, points) => danger({ title, points, action: "Delete data", run: async () => { await act(`/api/agents/${id}/purge`, { what }); drawPast(id); } });
   const sum = stored.reduce((n, s) => n + s.bytes, 0);
-  const rows = stored.map((s) => { const [name, note] = STORED[s.what], b = button("Delete", () => purge(s.what, `Delete ${name.toLowerCase().replace("ai ", "AI ")} of ${a.name}?`, [note])); b.disabled = !s.rows;
+  const rows = stored.filter((s) => !isAws(a) || (s.what !== "history" && s.what !== "checks")).map((s) => { const [name, note] = STORED[s.what], b = button("Delete", () => purge(s.what, `Delete ${name.toLowerCase().replace("ai ", "AI ")} of ${a.name}?`, [note])); b.disabled = !s.rows;
     return box("", box("row", el("span", name, "grow"), el("span", s.rows ? `${s.rows.toLocaleString()} ${s.rows === 1 ? "row" : "rows"}, about ${bytes(s.bytes)}` : "empty", "when"), b)); });
-  const all = button("Delete all of it", () => purge("all", `Delete all stored data of ${a.name}?`, [...Object.values(STORED).map(([, note]) => note), "The agent, its jobs and its secrets stay."]), "danger"); all.disabled = !sum; all.style.marginTop = "10px";
+  const all = button("Delete all of it", () => purge("all", `Delete all stored data of ${a.name}?`, [...(isAws(a) ? [STORED.alerts, STORED.usage] : Object.values(STORED)).map(([, note]) => note), "The agent, its jobs and its secrets stay."]), "danger"); all.disabled = !sum; all.style.marginTop = "10px";
   const mb = pick([5, 20, 100, 500].map((n) => [n, `${n} MB`]), a.limit_mb), days = pick([[1, "1 day"], [7, "7 days"], [30, "30 days"], [90, "90 days"]], a.keep_days);
   const save = button("Save", async () => {
     const less = Number(mb.value) < a.limit_mb || Number(days.value) < a.keep_days, body = { limit_mb: Number(mb.value), keep_days: Number(days.value) };
@@ -422,7 +496,8 @@ function drawStored(id, stored) {
 async function drawPast(id) {
   let past; try { past = await call(`/api/agents/${id}?days=${days}`); } catch { return; }
   if (route().id !== id || !last.agents.some((a) => a.id === id)) return;
-  drawHistory(id, past); drawChecks(id, past); drawStored(id, past.stored);
+  if (!isAws(last.agents.find((a) => a.id === id))) { drawHistory(id, past); drawChecks(id, past); }
+  drawStored(id, past.stored);
   const alerts = last.alerts.filter((a) => a.agent_id === id).slice(0, 20);
   $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", el("span", x.title, "grow"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
     el("h2", "Recent alerts"), alerts.length ? box("card list", ...alerts.map(alertRow)) : el("p", "None.", "dim"));
@@ -437,22 +512,40 @@ function buildAgent(id) {
   const opt = Object.fromEntries(plan.jobs.map((j) => [j.job, j.options])), o = Object.assign({}, ...Object.values(opt)), model = pick([["", "None"], ...last.models.map((m) => [m, m])], plan.model || "");
   const budget = input(plan.daily_budget_usd || 0.25, "number");
   const f = { disk: input(o.disk_pct ?? 90, "number"), mem: input(o.mem_pct ?? 90, "number"), load: input(o.load_per_cpu ?? 2, "number"),
-    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces), urls: area(o.urls), cert: input(o.cert_days ?? 14, "number") };
+    files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces), urls: area(o.urls), cert: input(opt.websites?.cert_days ?? 14, "number"),
+    keyDays: input(o.key_days ?? 180, "number"), jumpPct: input(o.jump_pct ?? 50, "number"), jumpUsd: input(o.jump_usd ?? 5, "number"), budget: input(o.budget_usd ?? 0, "number"), awsCert: input(opt["aws-resources"]?.cert_days ?? 21, "number"), regions: area(o.regions), normal: el("input") };
+  f.normal.type = "checkbox"; f.normal.checked = !!o.show_normal; f.normal.style.width = "auto";
   const groups = {
     system: [field("Disk limit, %", f.disk), field("Memory limit, %", f.mem), field("Load limit per CPU", f.load)],
     logs: [field("Log files, one per line", f.files), field("Services (journal), one per line", f.units), field("Patterns, one per line. Empty: common error words", f.patterns)],
     docker: [field("Containers, one per line. Empty: all", f.containers)],
     kubernetes: [field("Namespaces, one per line. Empty: all, and nodes", f.namespaces)],
-    websites: [field("Addresses, one per line, such as https://example.com", f.urls), field("Warn when a certificate ends within, days", f.cert)] };
+    websites: [field("Addresses, one per line, such as https://example.com", f.urls), field("Warn when a certificate ends within, days", f.cert)],
+    "aws-security": [field("An access key is old after, days", f.keyDays)],
+    "aws-costs": [field("Monthly budget, USD (0: none)", f.budget), field("Warn when a day costs this much more than usual, %", f.jumpPct), field("and at least, USD", f.jumpUsd)],
+    "aws-resources": [field("Warn when a certificate ends within, days", f.awsCert)],
+    "aws-live": [field("Regions you use, one per line. Instances started elsewhere raise an alert. Empty: off", f.regions), field("Also list normal starts and stops on the Alerts page", f.normal)] };
   const collect = { system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
-    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }), websites: () => ({ urls: lines(f.urls), cert_days: f.cert.valueAsNumber }) };
-  const ticks = {}, jobs = box("jobs", ...Object.entries(JOBS).map(([k, text]) => {
+    logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }), websites: () => ({ urls: lines(f.urls), cert_days: f.cert.valueAsNumber }),
+    "aws-security": () => ({ key_days: f.keyDays.valueAsNumber }), "aws-costs": () => ({ budget_usd: f.budget.valueAsNumber, jump_pct: f.jumpPct.valueAsNumber, jump_usd: f.jumpUsd.valueAsNumber }), "aws-resources": () => ({ cert_days: f.awsCert.valueAsNumber }), "aws-live": () => ({ regions: lines(f.regions), show_normal: f.normal.checked ? 1 : 0 }) };
+  const target = targetOf(a), allows = a.status?.allows, fits = { aws: ["aws-live", "aws-security", "aws-costs", "aws-resources"], windows: ["system", "websites"], k8s: ["kubernetes", "websites"], linux: ["system", "websites", "logs", "docker"] }[target];
+  const host = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
+  const allowArgs = { logs: () => { const args = [...lines(f.units).flatMap((u) => ["--unit", u]), ...lines(f.files).flatMap((p) => ["--file", p])]; return args.length ? ["logs", ...args] : null; },
+    websites: () => ["websites", ...[...new Set(lines(f.urls).map(host).filter(Boolean))].flatMap((h) => ["--site", h])] };
+  const lineFor = (k) => { if (target === "aws") return `curl -fsSL ${RAW}install-aws.sh | sh -s -- --allow ${k.slice(4)}`; const args = allowArgs[k] ? allowArgs[k]() : [k]; return args && allowLine(target, args); };
+  const ticks = {}, jobs = box("jobs", ...Object.entries(JOBS).filter(([k]) => fits.includes(k) || k in opt).map(([k, text]) => {
     const c = ticks[k] = el("input"), l = el("label", null, "check"), more = box("fields", ...groups[k]);
     c.type = "checkbox"; c.checked = k in opt; more.hidden = !c.checked; c.onchange = () => { more.hidden = !c.checked; };
-    l.append(c, text); return box("job", l, more);
+    l.append(c, text);
+    const how = box("how"), missing = allows && !allows.includes(k), info = button("?", () => { how.hidden = !how.hidden; info.setAttribute("aria-expanded", !how.hidden); if (how.run) how.run.refresh?.(); }, "info");
+    info.setAttribute("aria-label", `What ${text} needs`); info.title = "What this job needs, and how to allow it"; info.setAttribute("aria-expanded", "false"); how.hidden = true;
+    how.append(el("p", NEEDS[k]));
+    if (target === "aws") { const cmd = lineFor(k); how.append(el("p", `Run this in AWS CloudShell in ${a.status?.region || "the agent's region"} to allow it:`, "small"), el("pre", cmd), copier("Copy command", () => cmd)); }
+    else if (k !== "kubernetes" && target !== "k8s") { how.run = runner(target, () => lineFor(k)); how.append(how.run); more.addEventListener("input", () => how.run.refresh()); if (a.old) how.append(el("p", "Update the agent first, because this one doesn't know the command yet.", "late small")); }
+    return box("job", box("row", l, info, missing && el("span", target === "aws" ? "not allowed in this account yet" : "not allowed on this machine yet", "tag late")), more, how);
   }));
   const save = button("Save", async () => {
-    if (await act(`/api/agents/${id}/assignment`, { jobs: Object.keys(JOBS).filter((k) => ticks[k].checked).map((k) => ({ job: k, options: collect[k]() })), model: model.value || null, daily_budget_usd: budget.valueAsNumber })) { save.textContent = "Saved"; setTimeout(() => { save.textContent = "Save"; }, 2000); }
+    if (await act(`/api/agents/${id}/assignment`, { jobs: Object.keys(JOBS).filter((k) => ticks[k]?.checked).map((k) => ({ job: k, options: collect[k]() })), model: model.value || null, daily_budget_usd: budget.valueAsNumber })) { save.textContent = "Saved"; setTimeout(() => { save.textContent = "Save"; }, 2000); }
   }, "primary");
 
   const names = box("row dim", ...(a.secrets.length ? a.secrets.flatMap((n) => [el("code", n), button("Delete", async () => { await act(`/api/agents/${id}/secret-delete`, { name: n }); buildAgent(id); }, "danger")]) : [el("span", "None yet.")]));
@@ -465,12 +558,12 @@ function buildAgent(id) {
     } catch (e) { fail(e.message || "This browser can't seal secrets."); }
   });
   const remove = button("Delete agent…", () => danger({ title: `Delete ${a.name}?`, word: a.name, action: "Delete agent",
-    points: ["It is disconnected at once and can't come back.", "Its jobs, settings, history and secrets are deleted.", "Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."],
+    points: ["It is disconnected at once and can't come back.", "Its jobs, settings, history and secrets are deleted.", ...(isAws(a) ? ["Nobody will be told if this account has a problem.", `The function stays in AWS until you remove it. In CloudShell: curl -fsSL ${RAW}install-aws.sh | sh -s -- --remove`] : ["Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."])],
     run: async () => { if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/"; } }), "danger");
   const end = box("row", remove); end.style.marginTop = "40px";
   $("a-past").after(end); end.id = "a-end";
-  $("a-forms").replaceChildren(el("h2", "Jobs"), box("card", el("p", "Tick all that this agent should do. The machine's own policy has the last word.", "dim"), jobs, box("fields", field("AI model", model), field("Daily AI credit, USD", budget)), save),
-    el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret));
+  $("a-forms").replaceChildren(el("h2", "Jobs"), box("card", el("p", `Tick all that this agent should do. The ${isAws(a) ? "agent's IAM role" : "machine's own policy"} has the last word. Press ? to see what a job needs.`, "dim"), jobs, box("fields", field("AI model", model), field("Daily AI credit, USD", budget)), save),
+    ...(isAws(a) ? [] : [el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret)]));
 }
 
 // ---- Settings ----

@@ -151,6 +151,11 @@ The agent runs from Task Scheduler as Local Service, an account with few rights.
 gives no load average, so it watches memory and disk. To remove it, run
 `Unregister-ScheduledTask liberod`, delete both folders, and delete the agent on the page.
 
+### AWS
+
+A Lambda function watches a whole AWS account: live security and compute events, security settings, costs and unused
+resources. See [docs/aws.md](aws.md).
+
 ### Kubernetes
 
 One agent watches the whole cluster, or the namespaces you choose, for pods that crash, run out of memory, can't
@@ -205,14 +210,23 @@ that with `X-Libero-Signature`. Refuse old times.
 }
 ```
 
-An update never changes this file, so add `websites` and `checks` yourself on a machine that you installed before
-`v0.2.0`. Update the agent first, because older versions refuse a file with names they don't know.
+An update never changes this file. The easiest way to allow a job is the **?** next to it on the agent's page. It shows
+one line for that job, to run on the machine or to send through AWS Systems Manager (SSM):
 
-Run `sudo systemctl restart liberod` after a change. The agent runs as its own user, so give it read access too:
+```sh
+curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/allow.sh | sudo sh -s -- logs --unit nginx --file '/var/log/nginx/*.log'
+curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/allow.sh | sudo sh -s -- docker
+curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/allow.sh | sudo sh -s -- checks disk processes ports
+```
 
-- **Logs:** `sudo systemctl edit liberod`, then add `[Service]` and `SupplementaryGroups=adm systemd-journal`.
-- **Docker:** access to Docker's socket is as good as root. Put a read-only proxy in front of it, such as
-  `tecnativa/docker-socket-proxy` with only `CONTAINERS=1`, published on `127.0.0.1:2375`.
+It adds to the file, gives the agent only the rights that the job needs, and restarts it. It needs an agent from
+`v0.3.0` on. It never takes anything away: for that, edit the file and run `sudo systemctl restart liberod`.
+
+What it does besides the file:
+
+- **Logs:** adds the agent to the groups `adm` and `systemd-journal`, in a drop-in file of its service.
+- **Docker:** access to Docker's socket is as good as root. So a second small service,
+  `liberod-docker`, has that access and answers only one question: which containers are there? The agent asks it.
 
 ### Checks
 

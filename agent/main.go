@@ -24,6 +24,7 @@ const usage = `usage:
   liberod enroll --hub ADDRESS [--state DIR]   register this machine (asks for the code)
   liberod run [--state DIR] [--policy FILE]                    connect and work
   liberod fingerprint [--state DIR]                            show it again
+  liberod allow JOB [OPTIONS]                                  let this machine do a job (as root)
   liberod version`
 
 func main() {
@@ -31,6 +32,17 @@ func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
+	}
+	// Its arguments are not flags in the usual order, so it reads them itself.
+	if os.Args[1] == "allow" {
+		args, path := os.Args[2:], defaultPolicy
+		if len(args) > 1 && args[0] == "--policy" {
+			args, path = args[2:], args[1]
+		}
+		if err := allow(args, path, os.Stdout); err != nil {
+			log.Fatal("error: ", err)
+		}
+		return
 	}
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	state := flags.String("state", defaultState, "directory holding this agent's key")
@@ -65,6 +77,8 @@ func main() {
 		if id, err = loadIdentity(*state); err == nil {
 			fmt.Println(id.fingerprint())
 		}
+	case "docker-proxy": // started by liberod-docker.service
+		err = dockerProxy(ctx, "/run/libero-docker/docker.sock", "/var/run/docker.sock")
 	case "version":
 		fmt.Println(version)
 	default:

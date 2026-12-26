@@ -1,0 +1,21 @@
+{
+  "name": "libero-aws",
+  "private": true,
+  "type": "module",
+  "description": "Only for the tests. In AWS, the Node.js runtime brings the AWS SDK.",
+  "scripts": {
+    "test": "node --test --test-timeout=280000 test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-acm": "^3.1197.0",
+    "@aws-sdk/client-cloudtrail": "^3.1197.0",
+    "@aws-sdk/client-cost-explorer": "^3.1197.0",
+    "@aws-sdk/client-ec2": "^3.1197.0",
+    "@aws-sdk/client-guardduty": "^3.1197.0",
+    "@aws-sdk/client-iam": "^3.1197.0",
+    "@aws-sdk/client-rds": "^3.1197.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/client-s3-control": "^3.1197.0",
+    "@aws-sdk/client-ssm": "^3.1197.0"
+  }
+}

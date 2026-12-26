@@ -1,6 +1,6 @@
 import { MODELS } from "./models";
 
-export type Job = { job: "system" | "logs" | "docker" | "kubernetes" | "websites"; options: Record<string, number | string[]> };
+export type Job = { job: "system" | "logs" | "docker" | "kubernetes" | "websites" | "aws-security" | "aws-costs" | "aws-resources" | "aws-live"; options: Record<string, number | string[]> };
 
 /** What an agent is in charge of, and what it may spend. Set on the page, pulled by the agent. */
 export type Assignment = { jobs: Job[]; model: string | null; daily_budget_usd: number };
@@ -14,7 +14,7 @@ export function readAssignment(text: string | null): Assignment {
   return { ...rest, jobs: rest.jobs ?? (job && job !== "none" ? [{ job, options: options ?? {} }] : []) };
 }
 
-/** Which job an issue belongs to. The agent has the same list. */
+/** Which job an issue belongs to. The agent has the same list. AWS keys start with the name of the job. */
 export function jobOf(key: string): string {
   const prefix = key.split(":")[0]!;
   return { log: "logs", logfile: "logs", unit: "logs", k8s: "kubernetes", site: "websites" }[prefix] ?? prefix;
@@ -26,7 +26,7 @@ export function parseAssignment(body: Record<string, unknown>): Assignment | str
   if (model !== null && !(typeof model === "string" && Object.hasOwn(MODELS, model))) return "Unknown model.";
   const budget = body.daily_budget_usd;
   if (typeof budget !== "number" || !(budget >= 0 && budget <= 1000)) return "Daily credit must be from 0 to 1000 USD.";
-  if (!Array.isArray(body.jobs) || body.jobs.length > 5) return "Unknown job.";
+  if (!Array.isArray(body.jobs) || body.jobs.length > 9) return "Unknown job.";
   const jobs: Job[] = [];
   for (const item of body.jobs) {
     const job = parseJob(item?.job, item?.options && typeof item.options === "object" ? item.options : {});
@@ -75,9 +75,32 @@ function parseJob(name: unknown, options: Record<string, unknown>): Job | string
       if (typeof cert_days !== "number" || !(cert_days >= 1 && cert_days <= 365)) return "Certificate days must be from 1 to 365.";
       return { job: "websites", options: { urls, cert_days } };
     }
+    case "aws-security": {
+      const key_days = number(options.key_days, 180, 1, 3650);
+      return key_days === null ? "Days must be from 1 to 3650." : { job: name, options: { key_days } };
+    }
+    case "aws-costs": {
+      const jump_pct = number(options.jump_pct, 50, 5, 1000), jump_usd = number(options.jump_usd, 5, 0, 1e6), budget_usd = number(options.budget_usd, 0, 0, 1e7);
+      if (jump_pct === null || jump_usd === null || budget_usd === null) return "A jump is from 5 to 1000%, and amounts can't be below 0.";
+      return { job: name, options: { jump_pct, jump_usd, budget_usd } };
+    }
+    case "aws-resources": {
+      const cert_days = number(options.cert_days, 21, 1, 365);
+      return cert_days === null ? "Certificate days must be from 1 to 365." : { job: name, options: { cert_days } };
+    }
+    case "aws-live": {
+      const regions = list(options.regions, 40, /^[a-z]{2}(-[a-z]+)+-\d$/), show_normal = number(options.show_normal, 0, 0, 1);
+      if (!regions || show_normal === null) return "Regions look like eu-west-1.";
+      return { job: name, options: { regions, show_normal } };
+    }
     default:
       return "Unknown job.";
   }
+}
+
+function number(value: unknown, fallback: number, min: number, max: number): number | null {
+  const n = value ?? fallback;
+  return typeof n === "number" && n >= min && n <= max ? n : null;
 }
 
 function list(value: unknown, max: number, shape: RegExp): string[] | null {

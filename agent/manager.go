@@ -137,6 +137,7 @@ func (m *manager) status() status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s.Job, s.ConfigVersion, s.Checks = m.job, m.cfg.Version, m.policy.checks()
+	s.Allows = m.policy.Jobs
 	return s
 }
 
