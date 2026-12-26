@@ -367,6 +367,8 @@ function updateCard(a) {
 // ---- Commands for a machine: run there, or sent to it by AWS Systems Manager ----
 const quote = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`);
 let via = "direct", instance = "";
+/** SSM only takes the command and returns, so this waits for it (100 seconds at most) and shows what it said. `cat` keeps the AWS CLI from opening a pager. */
+const sendLine = (id, windows, line) => `(id=$(aws ssm send-command --instance-ids ${id} --document-name ${windows ? "AWS-RunPowerShellScript" : "AWS-RunShellScript"} --parameters ${quote(JSON.stringify({ commands: [line] }))} --query Command.CommandId --output text) && echo "Sent. Waiting for the result..." && { aws ssm wait command-executed --command-id "$id" --instance-id ${id} 2>/dev/null; aws ssm get-command-invocation --command-id "$id" --instance-id ${id} --query '[Status,StandardOutputContent,StandardErrorContent]' --output text | cat; })`;
 /** `command` is asked again whenever something changes, so it follows what is typed in the form. */
 function runner(target, command) {
   const cmd = el("pre"), note = el("p", "", "dim small"), id = input(instance), where = box("row", el("span", "Instance ID", "small"), id), tabs = {};
@@ -375,8 +377,8 @@ function runner(target, command) {
     const plain = command(), ssm = via === "ssm", windows = target === "windows"; where.hidden = !ssm;
     for (const [k, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", k === via);
     cmd.textContent = !plain ? "Fill in the fields above first." : !ssm ? plain :
-      `aws ssm send-command --instance-ids ${quote(instance || "INSTANCE_ID")} --document-name ${windows ? "AWS-RunPowerShellScript" : "AWS-RunShellScript"} --parameters ${quote(JSON.stringify({ commands: [plain.replace("| sudo sh", "| sh")] }))}`;
-    note.textContent = ssm ? "Run it where the AWS CLI is signed in, such as CloudShell. The machine must be managed by Systems Manager. The command stays in its history." : windows ? "Run it on the machine, in PowerShell as administrator." : "Run it on the machine.";
+      sendLine(quote(instance || "INSTANCE_ID"), windows, plain.replace("| sudo sh", "| sh"));
+    note.textContent = ssm ? "Run it where the AWS CLI is signed in, such as CloudShell. It waits for the machine and prints the result. The machine must be managed by Systems Manager, which keeps the command in its history." : windows ? "Run it on the machine, in PowerShell as administrator." : "Run it on the machine.";
   };
   for (const [k, t] of [["direct", "On the machine"], ["ssm", "Through AWS SSM"]]) tabs[k] = button(t, () => { via = k; show(); });
   id.oninput = () => { instance = id.value.trim(); show(); };
