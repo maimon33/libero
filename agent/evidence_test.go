@@ -82,12 +82,12 @@ func TestIssuesFitInOneMessage(t *testing.T) {
 
 func TestContainerEvidence(t *testing.T) {
 	stop := time.Date(2026, 12, 12, 2, 24, 55, 0, time.UTC)
-	c := container{Id: strings.Repeat("a", 64), Names: []string{"/platform-kubeman"}, Image: "kubeman", Status: "Exited (137) 2 weeks ago", Created: stop.Add(-time.Hour * 900).Unix(),
-		Labels: map[string]string{"com.docker.compose.project.working_dir": "/opt/platform", "secret": "hunter2"}}
+	c := container{Id: strings.Repeat("a", 64), Names: []string{"/shop-old"}, Image: "shop", Status: "Exited (137) 2 weeks ago", Created: stop.Add(-time.Hour * 900).Unix(),
+		Labels: map[string]string{"com.docker.compose.project.working_dir": "/opt/shop", "secret": "hunter2"}}
 	var f containerFacts
 	f.State.FinishedAt = stop
-	got := containerEvidence(c, &f, stop, []container{c, {Id: "b", Names: []string{"/kubeman-gateway"}, Created: stop.Add(time.Second).Unix()}, {Id: "c", Names: []string{"/other"}, Created: stop.Add(time.Hour).Unix()}}).String()
-	for _, want := range []string{"Out of memory: no", "Restart policy: no", "Compose folder: /opt/platform", "of the stop: kubeman-gateway", "Stopped: 2026-12-12 02:24:55 UTC"} {
+	got := containerEvidence(c, &f, stop, []container{c, {Id: "b", Names: []string{"/shop-new"}, Created: stop.Add(time.Second).Unix()}, {Id: "c", Names: []string{"/other"}, Created: stop.Add(time.Hour).Unix()}}).String()
+	for _, want := range []string{"Out of memory: no", "Restart policy: no", "Compose folder: /opt/shop", "of the stop: shop-new", "Stopped: 2026-12-12 02:24:55 UTC"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in %s", want, got)
 		}
