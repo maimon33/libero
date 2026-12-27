@@ -5,7 +5,8 @@
 # Options:
 #   --region REGION           where the agent lives. Without it, the script asks
 #   --profile NAME            a profile of the AWS CLI to use
-#   --allow JOB, --deny JOB   security, costs, resources or live. Decides what the agent's IAM role may read.
+#   --allow JOB, --deny JOB   security, costs, resources, live or ask. Decides what the agent's IAM role may read.
+#   --rotate-key              replace the key that the hub wakes the agent with
 #   --create-trail            make a CloudTrail trail if the account has none. Live alerts for logins and changes need one.
 #   --one-region              don't watch events in the other regions
 #   --every MINUTES           how often it wakes up, 5 to 60 (10 at first)
@@ -16,13 +17,13 @@ set -eu
 
 main() {
   stack=libero
-  hub="" code="" trail="" one="" yes="" remove="" set_params="" region="" profile=""
+  hub="" code="" trail="" one="" yes="" remove="" rotate="" set_params="" region="" profile=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --allow | --deny)
         case "${2:-}" in
-          security) key=AllowSecurity ;; costs) key=AllowCosts ;; resources) key=AllowResources ;; live) key=AllowLive ;;
-          *) die "$1 needs security, costs, resources or live" ;;
+          security) key=AllowSecurity ;; costs) key=AllowCosts ;; resources) key=AllowResources ;; live) key=AllowLive ;; ask) key=AllowAsk ;;
+          *) die "$1 needs security, costs, resources, live or ask" ;;
         esac
         [ "$1" = --allow ] && value=yes || value=no
         set_params="$set_params $key=$value"
@@ -44,6 +45,7 @@ main() {
         shift
         ;;
       --create-trail) trail=yes ;;
+      --rotate-key) rotate=yes ;;
       --one-region) one=yes ;;
       --yes) yes=yes ;;
       --remove) remove=yes ;;
@@ -133,6 +135,11 @@ main() {
   logging=$(has_trail)
   if [ "$logging" = no ] && [ -n "$trail" ]; then
     set_params="$set_params CreateTrail=yes"
+  fi
+  if [ -n "$rotate" ]; then
+    serial=$(aws cloudformation describe-stacks --stack-name $stack --query "Stacks[0].Parameters[?ParameterKey=='WakeKeySerial'].ParameterValue|[0]" --output text 2>/dev/null) || serial=""
+    echo "$serial" | grep -Eq '^[0-9]+$' || die "this agent has no wake-up key yet. Allow questions first, with --allow ask"
+    set_params="$set_params WakeKeySerial=$((serial + 1))"
   fi
   [ -z "$hub" ] || set_params="$set_params Hub=$hub"
   [ -z "$code" ] || set_params="$set_params Code=$code"

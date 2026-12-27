@@ -93,6 +93,9 @@ Answer in the thread of an alert:
 To ask something that isn't about an alert, mention the bot in the channel: `@Libero how is web-1 doing?` With more than one
 agent, name the one you mean.
 
+For an AWS account, the AI can look up costs, instances, metrics and more while it answers, such as
+`@Libero prod-aws why did costs jump yesterday?` That is off until you allow it: [Questions](aws.md#questions).
+
 The emoji tell you where things stand:
 
 | | |

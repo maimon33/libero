@@ -16,6 +16,8 @@ Parameters:
   AllowCosts: { Type: String, Default: "yes", AllowedValues: ["yes", "no"], Description: "About $0.60 a month for AWS Cost Explorer while the job is on" }
   AllowResources: { Type: String, Default: "yes", AllowedValues: ["yes", "no"] }
   AllowLive: { Type: String, Default: "yes", AllowedValues: ["yes", "no"] }
+  AllowAsk: { Type: String, Default: "no", AllowedValues: ["yes", "no"], Description: "Lets the AI look things up when you ask it something. Cost lookups are $0.01 each" }
+  WakeKeySerial: { Type: Number, Default: 1, MinValue: 1, Description: "A higher number replaces the key that the hub wakes the agent with" }
   CreateTrail: { Type: String, Default: "no", AllowedValues: ["yes", "no"], Description: "Live alerts for logins and changes need a CloudTrail trail" }
 
 Conditions:
@@ -26,6 +28,7 @@ Conditions:
   SecurityJob: !Equals [!Ref AllowSecurity, "yes"]
   Costs: !And [!Condition IsHome, !Equals [!Ref AllowCosts, "yes"]]
   Resources: !And [!Condition IsHome, !Equals [!Ref AllowResources, "yes"]]
+  Ask: !And [!Condition IsHome, !Equals [!Ref AllowAsk, "yes"]]
   Trail: !And [!Condition IsHome, !Equals [!Ref CreateTrail, "yes"]]
 
 Resources:
@@ -44,7 +47,9 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
-                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/agent-key"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/agent-key"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/wake-key"
               - Effect: Allow
                 Action: ["logs:CreateLogStream", "logs:PutLogEvents"]
                 Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-agent:*"
@@ -108,6 +113,72 @@ Resources:
             Action: ["ec2:DescribeVolumes", "ec2:DescribeAddresses", "rds:DescribeDBInstances", "acm:ListCertificates"]
             Resource: "*"
 
+  # What the AI may look up. Only settings, numbers and names: nothing that is stored in buckets, databases, secrets or
+  # logs, and no environment variables, because those often hold passwords.
+  AskPolicy:
+    Type: AWS::IAM::RolePolicy
+    Condition: Ask
+    Properties:
+      RoleName: !Ref Role
+      PolicyName: ask
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - "ce:GetCostAndUsage"
+              - "ce:GetCostForecast"
+              - "ec2:DescribeInstances"
+              - "rds:DescribeDBInstances"
+              - "ecs:ListClusters"
+              - "ecs:ListServices"
+              - "ecs:DescribeServices"
+              - "cloudwatch:ListMetrics"
+              - "cloudwatch:GetMetricStatistics"
+              - "cloudwatch:DescribeAlarms"
+              - "cloudtrail:LookupEvents"
+            Resource: "*"
+
+  # How the hub wakes the function: it puts an event on this bus. The rule gives the function a fixed input, so whatever
+  # is in the event never reaches it. The function then asks the hub what to do, as always.
+  WakeBus:
+    Type: AWS::Events::EventBus
+    Condition: Ask
+    Properties: { Name: !Sub "${AWS::StackName}-wake" }
+  WakeRule:
+    Type: AWS::Events::Rule
+    Condition: Ask
+    Properties:
+      Name: !Sub "${AWS::StackName}-wake"
+      EventBusName: !Ref WakeBus
+      EventPattern: { source: ["libero.hub"], detail-type: ["wake"] }
+      Targets: [{ Id: agent, Arn: !GetAtt Function.Arn, Input: '{"libero":"wake"}' }]
+  WakeUser:
+    Type: AWS::IAM::User
+    Condition: Ask
+    Properties:
+      Policies:
+        - PolicyName: wake-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{ Effect: Allow, Action: "events:PutEvents", Resource: !GetAtt WakeBus.Arn }]
+  WakeAccessKey:
+    Type: AWS::IAM::AccessKey
+    Condition: Ask
+    Properties: { UserName: !Ref WakeUser, Serial: !Ref WakeKeySerial }
+  # Hands the key to the function, which keeps it encrypted and gives it to the hub.
+  WakeKey:
+    Type: AWS::CloudFormation::CustomResource
+    Condition: Ask
+    DependsOn: Identity
+    Properties:
+      ServiceToken: !GetAtt Function.Arn
+      ServiceTimeout: 120
+      Kind: wake
+      KeyId: !Ref WakeAccessKey
+      KeySecret: !GetAtt WakeAccessKey.SecretAccessKey
+      Bus: !Ref WakeBus
+
   Log:
     Type: AWS::Logs::LogGroup
     Condition: IsHome
@@ -130,6 +201,7 @@ Resources:
       Environment:
         Variables:
           PARAMETER: !Sub "/${AWS::StackName}/agent-key"
+          WAKE_PARAMETER: !Sub "/${AWS::StackName}/wake-key"
           VERSION: !Ref Version
           EVERY_MINUTES: !Ref EveryMinutes
           JOBS: !Join
@@ -138,6 +210,7 @@ Resources:
               - !If [Costs, aws-costs, ""]
               - !If [Resources, aws-resources, ""]
               - !If [Live, aws-live, ""]
+              - !If [Ask, aws-ask, ""]
 
   Retries:
     Type: AWS::Lambda::EventInvokeConfig

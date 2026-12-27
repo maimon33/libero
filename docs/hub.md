@@ -307,6 +307,10 @@ JSON over one WebSocket, at `/agent/connect` on the agents' address, with the he
 
 A config also repeats the first job as `job` and `options`, for agents older than `v0.2.0`.
 
+The AWS agent has no WebSocket. It signs `POST /agent/report`, and `POST /agent/lookups` with
+`{"v":1,"results":[{"id":"…","ok":true,"output":"…"}]}`. The hub answers that with what the AI wants to see next:
+`{"v":1,"lookups":[{"id":"…","name":"costs","input":"…"}]}`, or an empty list when it is done.
+
 Model calls are `POST /agent/model` with `{"system":"…","prompt":"…"}` and the `X-Libero-*` signature headers.
 Before the WebSocket opens, `423` means waiting for approval and `410` means revoked.
 
