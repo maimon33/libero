@@ -307,7 +307,7 @@ async function open() {
   if (!last) return;
   // Going to another tab of the same page keeps what was typed there.
   if (page !== opened) {
-    if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past", "a-recent"]) $(x).replaceChildren(); $("a-history").dataset.at = ""; buildAgent(id); drawPast(id); }
+    if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past", "a-recent"]) $(x).replaceChildren(); $("a-history").dataset.at = ""; $("a-checks").dataset.offer = ""; buildAgent(id); drawPast(id); }
     if (view === "report") { report = null; for (const x of ["r-head", "r-facts", "r-talk", "r-ask", "r-end"]) $(x).replaceChildren(); $("r-talk").dataset.key = ""; }
     if (view === "settings") { editing = null; closeSetup(); drawStorage(); }
   }
@@ -403,7 +403,7 @@ function drawAgent(id) {
   if (!a) { $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to the overview")); for (const x of ["a-tabs", "a-update", "a-top", "a-now", "a-history", "a-tiles", "a-recent", "a-issues", "a-past", "a-forms", "a-checks", "a-ai", "a-notes", "a-facts", "a-stored", "a-secrets", "a-end"]) { $(x).replaceChildren(); $(x).dataset.key = ""; } return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
-  drawAgentTop(a);
+  drawAgentTop(a); watchChecks(a);
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
     fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString()), fact("AI answer time", t.latency == null ? "–" : (t.latency / 1000).toFixed(1) + "s"));
   drawUpdate(a);
@@ -602,8 +602,17 @@ function checkRow(c, open) {
   sum.append(el("span", checkName(c.what)), el("span", c.state === "done" ? "" : "  " + c.state, "late small"), el("span", `  ${c.actor}, ${date(c.at)}`, "dim small"));
   e.append(sum, el("pre", c.output || (c.state === "waiting" ? "Waiting for the agent…" : "No output."), "out")); return box("", e);
 }
+/** What the machine offers can change while the page is open: after an update, or once its owner allows something. */
+const offerKey = (a) => JSON.stringify([a.id, a.status?.checks, a.old]);
+async function watchChecks(a) {
+  const key = offerKey(a), box = $("a-checks"); if (!box.dataset.offer || box.dataset.offer === key) return;
+  box.dataset.offer = key;
+  let past; try { past = await call(`/api/agents/${a.id}?days=1`); } catch { box.dataset.offer = "again"; return; }
+  if (route().id === a.id) drawChecks(a.id, past);
+}
 function drawChecks(id, past) {
   const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-checks").replaceChildren();
+  $("a-checks").dataset.offer = offerKey(a);
   const offered = a.status?.checks || [], list = box("card list", ...past.checks.map((c) => checkRow(c, false)));
   const run = async (what) => {
     const r = await act(`/api/agents/${id}/check`, { check: what }); if (!r) return;
@@ -614,9 +623,9 @@ function drawChecks(id, past) {
     }
   };
   list.hidden = !past.checks.length; list.style.marginTop = "10px";
-  const how = a.old ? "Update the agent first. The Overview tab shows how." : a.status?.platform === "k8s" || a.status?.os === "windows" ? "Not available here yet." : "This machine allows none. This command allows disk use, top processes and open ports. For a service's status and logs, add: service logs --unit nginx";
+  const how = a.old ? "Update the agent first. The Overview tab shows how." : a.status?.platform === "k8s" || a.status?.os === "windows" ? "Not available here yet." : "This machine allows none yet. Updating the agent doesn't change that: only someone with sudo on the machine can. This command allows disk use, top processes and open ports. For a service's status and logs, add: service logs --unit nginx";
   const canAllow = !offered.length && !a.old && targetOf(a) === "linux";
-  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : box("", el("p", how, "dim"), canAllow && runner("linux", () => allowLine("linux", ["checks", "disk", "processes", "ports"]), { text: "Waiting for the machine to allow it", done: () => last.agents.find((x) => x.id === id)?.status?.checks?.length && "Allowed. Reload the page to see the checks." })), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
+  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : box("", el("p", how, "dim"), canAllow && runner("linux", () => allowLine("linux", ["checks", "disk", "processes", "ports"]), { text: "Waiting for the machine to allow it", done: () => last.agents.find((x) => x.id === id)?.status?.checks?.length && "Allowed." })), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
 }
 const STORED = { history: ["Memory, disk and load history", "The charts start again from now."], checks: ["Check answers", "The answers to all checks of this agent are deleted."],
   alerts: ["Alerts, past issues and their threads", "Issues that are open now stay with their threads, and so do messages that still have to be sent."], usage: ["AI call records", "Records before today are deleted. Today's stay, because they count towards the daily credit."] };
