@@ -166,11 +166,15 @@ jobs:
           agent_url=$(node agent-url.mjs)
           echo "AGENT_URL=$agent_url" >> "$GITHUB_ENV"
           args=(--domain "$HUB_HOST" --var "AGENT_URL:$agent_url" --var "ACCESS_ISSUER:$ACCESS_ISSUER" --var "ACCESS_AUD:$ACCESS_AUD" --message "$GITHUB_SHA")
-          if [ -n "$ANTHROPIC_API_KEY" ]; then
+          # Made once, on the first deployment that finds none.
+          VAULT_KEY=$(node vault-key.mjs)
+          [ -z "$VAULT_KEY" ] || echo "::add-mask::$VAULT_KEY"
+          export VAULT_KEY
+          if [ -n "$ANTHROPIC_API_KEY$VAULT_KEY" ]; then
             umask 077
             file="$RUNNER_TEMP/secrets.json"
             trap 'rm -f "$file"' EXIT
-            jq -n '{ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY}' > "$file"
+            jq -n '{ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY, VAULT_KEY: env.VAULT_KEY} | with_entries(select(.value != ""))' > "$file"
             args+=(--secrets-file "$file")
           fi
           npx wrangler deploy "${args[@]}"

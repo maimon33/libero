@@ -109,13 +109,17 @@ async function main() {
   if (door.status !== 0) throw new Stop("Agents have no address yet. See above.");
   const agentUrl = door.stdout.trim();
 
+  const vault = spawnSync(process.execPath, [join(import.meta.dirname, "vault-key.mjs")], { env: wranglerEnv, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  if (vault.status !== 0) throw new Stop("Nothing was deployed. See above.");
+  const secrets = { ...(vault.stdout.trim() && { VAULT_KEY: vault.stdout.trim() }), ...(anthropic && { ANTHROPIC_API_KEY: anthropic }) };
+
   console.log("Deploying the hub");
   const args = ["wrangler", "deploy", "--domain", host, "--var", `ACCESS_ISSUER:${issuer}`, "--var", `ACCESS_AUD:${page.aud}`, "--var", `AGENT_URL:${agentUrl}`];
   const dir = mkdtempSync(join(tmpdir(), "libero-"));
   try {
-    if (anthropic) {
+    if (Object.keys(secrets).length) {
       const file = join(dir, "secrets.json");
-      writeFileSync(file, JSON.stringify({ ANTHROPIC_API_KEY: anthropic }), { mode: 0o600 });
+      writeFileSync(file, JSON.stringify(secrets), { mode: 0o600 });
       args.push("--secrets-file", file);
     }
     if (spawnSync("npx", args, { stdio: "inherit", env: wranglerEnv }).status !== 0) throw new Stop("The deployment failed. The reason is above.");
