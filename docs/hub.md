@@ -223,7 +223,7 @@ that with `X-Libero-Signature`. Refuse old times.
 }
 ```
 
-An update never changes this file. The easiest way to allow a job is the **?** next to it on the agent's page. It shows
+An update never changes this file, so new checks and jobs stay off until someone with `sudo` allows them. The easiest way to allow a job is the **?** next to it on the agent's page. It shows
 one line for that job, to run on the machine or to send through AWS Systems Manager (SSM):
 
 ```sh
