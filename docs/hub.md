@@ -76,7 +76,7 @@ the page included.
 
 | Request | What it needs |
 |---|---|
-| `POST /agent/enroll` | a code from the page: works once, for 15 minutes. The agent then waits for your approval. |
+| `POST /agent/enroll` | a code from the page: works once, for 15 minutes, or for a set number of machines, for an hour. Each agent then waits for your approval. |
 | `GET /agent/connect` | an approved agent that signs a fresh challenge with its own key |
 | `POST /agent/model` | an approved agent's signature over that one request, and credit left |
 
@@ -223,7 +223,26 @@ that with `X-Libero-Signature`. Refuse old times.
 }
 ```
 
-An update never changes this file, so new checks and jobs stay off until someone with `sudo` allows them. The easiest way to allow a job is the **?** next to it on the agent's page. It shows
+An update never changes this file by itself, so new checks and jobs stay off until someone with `sudo` allows them.
+
+**Several at once.** Tick what you want when you add an agent, on its update card, or under **Jobs**, **Allow several at
+once**. The hub builds one command that installs or updates the agent and allows all of it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/install.sh | sudo sh -s -- \
+  --allow 'checks disk processes ports' --allow docker --allow 'logs --unit nginx'
+```
+
+Each `--allow` holds what you would give `allow.sh`. If one can't be allowed, such as `docker` where Docker isn't running,
+the others still are, and the command ends by naming it.
+
+The same command can go through AWS Systems Manager (SSM) to one instance, to several, or to a tag such as `tag:Role=web`.
+It needs the AWS CLI, signed in, and prints how each machine did.
+
+The command only allows jobs. For a new agent, the jobs that you ticked start when you approve it. For one that you
+already have, choose **Turn on the new jobs here**, once for each agent.
+
+**One job.** The easiest way to allow a job is the **?** next to it on the agent's page. It shows
 one line for that job, to run on the machine or to send through AWS Systems Manager (SSM):
 
 ```sh
@@ -278,8 +297,8 @@ unless you keep less. Notes stay until you delete them or their agent.
 
 ## Security
 
-- **Enrolling:** a code works once, for 15 minutes, and the hub stores only its hash. The machine makes its
-  own keys, which stay in `/var/lib/libero/agent.json`.
+- **Enrolling:** a code works once, for 15 minutes. A code for several machines (up to 25) works that many times, for an
+  hour, and each machine still needs its own approval. The hub stores only the code's hash. The machine makes its own keys, which stay in `/var/lib/libero/agent.json`.
 - **Approval:** the fingerprint covers both of the machine's public keys. Until an admin approves it, the hub
   refuses the connection. This stops someone who steals a code.
 - **No token to steal:** the agent never sends a password or token. It signs a random challenge to connect, and

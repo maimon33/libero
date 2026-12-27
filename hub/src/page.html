@@ -37,7 +37,7 @@ a.button { display: inline-block; border: 1px solid var(--line); border-radius: 
 button.setup { background: none; border: 1px dashed var(--dim); border-radius: 12px; padding: 12px 16px; display: flex; align-items: center; gap: 12px; text-align: left; } button.setup > span { flex: 1; }
 .todo { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 16px; counter-reset: todo; } .todo > li { counter-increment: todo; display: grid; grid-template-columns: 26px minmax(0, 1fr); column-gap: 12px; align-items: start; } .todo > li::before { content: counter(todo); width: 26px; height: 26px; border: 1px solid var(--dim); border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 600; grid-row: span 9; } .todo > li > * { grid-column: 2; margin-bottom: 4px; } .todo > li > strong { font-weight: 600; padding-top: 1px; }
 .cmd { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 6px 0 2px; } .cmd code { flex: 1; min-width: 0; padding: 9px 12px; font: 13px/1.6 ui-monospace, monospace; background: var(--bg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .cmd.all code { white-space: pre-wrap; overflow-wrap: anywhere; } .cmd button { border: 0; border-radius: 0; border-left: 1px solid var(--line); } .cmd button.primary { border: 0; }
-button.text { border: 0; padding: 0; background: none; text-decoration: underline; font-size: 13px; color: var(--dim); justify-self: start; } .wait::before { content: ""; display: inline-block; width: 9px; height: 9px; border: 2px solid var(--warn); border-radius: 50%; margin-right: 8px; } .wait.done { color: var(--ok); } .wait.done::before { background: var(--ok); border-color: var(--ok); }
+button.text { border: 0; padding: 0; background: none; text-decoration: underline; font-size: 13px; color: var(--dim); justify-self: start; } .ticks { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-bottom: 6px; } .wait::before { content: ""; display: inline-block; width: 9px; height: 9px; border: 2px solid var(--warn); border-radius: 50%; margin-right: 8px; } .wait.done { color: var(--ok); } .wait.done::before { background: var(--ok); border-color: var(--ok); }
 h1 { font-size: 28px; line-height: 1.25; margin: 0 0 4px; text-wrap: balance; } h2 { font-size: 17px; margin: 36px 0 12px; } h3 { font-size: 15px; margin: 22px 0 6px; }
 p { margin: 0 0 8px; } .dim { color: var(--dim); } .small { font-size: 13px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; } .grow { margin-right: auto; }
@@ -106,7 +106,7 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <div id="needs" class="stack"></div>
     <div class="row head"><h2 class="grow">Agents</h2><button id="addopen" type="button" aria-label="Add an agent" title="Add an agent">+</button></div>
     <div id="addbox" class="card" hidden>
-      <form id="add" class="row"><input id="name" aria-label="Agent name" placeholder="Name, such as web-1" maxlength="63" required autocomplete="off"><button class="primary">Create code</button><button id="addclose" type="button">Dismiss</button></form>
+      <form id="add"><div class="fields"><label class="field">Name<input id="name" placeholder="Such as web-1" maxlength="63" required autocomplete="off"></label><label class="field">Where it runs<select id="add-target"></select></label><label class="field" id="add-count">Machines<input id="machines" type="number" min="1" max="25" step="1" value="1"></label></div><div id="add-more"></div><p id="add-note" class="small dim"></p><div class="row"><button class="primary">Create the command</button><button id="addclose" type="button">Dismiss</button></div></form>
       <div id="code" hidden></div>
     </div>
     <div id="agents" class="agents"></div>
@@ -177,8 +177,10 @@ const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 const RAW = "https://raw.githubusercontent.com/maimon33/libero/main/";
 const awsLine = (...args) => `curl -fsSL ${RAW}install-aws.sh | sh -s -- ${args.map(quote).join(" ")}`;
+/** Installs or updates, and allows things in the same run. */
+const installLine = (words, specs = []) => ["curl -fsSL " + RAW + "install.sh | sudo sh -s --", ...words, ...specs.map((x) => "--allow " + quote(x))].join(" ");
 const TARGETS = {
-  linux: { label: "Linux", note: "Run it in a terminal on the server. Needs systemd and sudo.", command: (hub, code) => `curl -fsSL ${RAW}install.sh | sudo sh -s -- ${hub} ${code}` },
+  linux: { label: "Linux", note: "Run it in a terminal on the server. Needs systemd and sudo.", command: (hub, code) => installLine([hub, code]) },
   windows: { label: "Windows", note: "Run it in PowerShell as administrator.", command: (hub, code) => `& ([scriptblock]::Create((irm ${RAW}install.ps1))) ${hub} ${code}` },
   aws: { label: "AWS account (Lambda)", note: "It asks for the region, shows the account, and asks before it makes anything. The fingerprint is printed at the end.", command: (hub, code) => awsLine(hub, code) },
   k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
@@ -332,7 +334,7 @@ function issueCard(x, showAgent) {
 
 async function approvalCard(a) {
   const print = await fingerprint(a);
-  return box("card need ask", el("p", `${a.name} enrolled ${ago(last.now - a.created_at)}. Is this the fingerprint ${isAws(a) ? "that the installer printed? It is also under Outputs of the CloudFormation stack libero." : "shown on that machine?"}`), el("p", print, "fp"),
+  return box("card need ask", el("p", `${a.name} enrolled ${ago(last.now - a.created_at)}. Is this the fingerprint ${isAws(a) ? "that the installer printed? It is also under Outputs of the CloudFormation stack libero." : "shown on that machine?"}`), el("p", print, "fp"), a.assignment.jobs.length ? el("p", `Once approved, it starts with: ${jobNames(a)}.`, "small dim") : "",
     box("row", button("It matches, approve", () => act(`/api/agents/${a.id}/approve`, { fingerprint: print }), "primary"), button("Reject", () => danger({ title: `Reject ${a.name}?`, action: "Reject", run: () => act(`/api/agents/${a.id}/revoke`, {}),
       points: ["It never gets access to the hub.", "To add that machine later, you need a new code."] }), "danger")));
 }
@@ -353,7 +355,7 @@ async function drawHome() {
     ...loud.map((x) => issueCard(x, true)));
   $("needs").style.marginTop = needs ? "20px" : 0;
   // The code was used: its agent is in the list now, so the box has done its job.
-  if (waitingFor && s.agents.some((a) => a.name === waitingFor.name && a.created_at >= waitingFor.since)) closeAdd();
+  if (waitingFor && arrived(waitingFor).length >= waitingFor.machines) closeAdd();
   drawAdd();
   $("agents").replaceChildren(...active.map((a) => {
     const st = a.status || {}, n = s.issues.filter((x) => x.agent_id === a.id).length, plan = a.assignment;
@@ -472,18 +474,29 @@ function drawUpdate(a) {
 }
 function updateCard(a) {
   const st = a.status, target = targetOf(a);
-  const plain = target === "aws" ? awsLine(...atHome(a)) : TARGETS[target].command(last.agent_url, "").trim(), id = a.id, was = st.version;
+  const plain = target === "aws" ? awsLine(...atHome(a)) : target === "linux" ? "" : TARGETS[target].command(last.agent_url, "").trim(), id = a.id, was = st.version;
   const wait = { text: "Waiting for the agent to report the new version", done: () => { const v = last.agents.find((x) => x.id === id)?.status?.version; return v && v !== was && `Updated to ${v}`; } };
   const more = el("details"), sum = el("summary", `${last.latest} is out. This agent runs ${st.version}. Show how to update`);
-  more.append(sum, el("p", `It keeps its identity${target === "aws" ? " and jobs" : ""}.`, "dim small"), runner(target, () => plain, wait));
+  more.append(sum, el("p", `It keeps its identity${target === "aws" ? " and jobs" : ""}.`, "dim small"), ...(target === "linux" ? bulk(a, wait) : [runner(target, () => plain, wait)]));
   const card = box("card need ask", more); card.style.marginBottom = "16px"; return card;
 }
 
 // ---- Commands for a machine: run there, or sent to it by AWS Systems Manager ----
 const quote = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`);
 let via = "direct", instance = "", awsVia = "shell", profile = "";
-/** SSM only takes the command and returns, so this waits for it (100 seconds at most) and shows what it said. `cat` keeps the AWS CLI from opening a pager. */
-const sendLine = (id, windows, line) => `(id=$(aws ssm send-command --instance-ids ${id} --document-name ${windows ? "AWS-RunPowerShellScript" : "AWS-RunShellScript"} --parameters ${quote(JSON.stringify({ commands: [line] }))} --query Command.CommandId --output text) && echo "Sent. Waiting for the result..." && { aws ssm wait command-executed --command-id "$id" --instance-id ${id} 2>/dev/null; aws ssm get-command-invocation --command-id "$id" --instance-id ${id} --query '[Status,StandardOutputContent,StandardErrorContent]' --output text | cat; })`;
+/** Which machines SSM sends to: instance IDs, or one tag, such as tag:Role=web. Null if it is neither. */
+function machinesOf(text) {
+  const tag = text.match(/^tag:([\w .:/=+@-]{1,128}?)=([\w .:/+@-]{1,256})$/); if (tag) return { many: true, to: quote(`Key=tag:${tag[1]},Values=${tag[2]}`) };
+  const ids = text.split(/[\s,]+/).filter(Boolean); if (!ids.length || ids.length > 50 || ids.some((i) => !/^m?i-[0-9a-f]{8,17}$/.test(i))) return null;
+  return { many: ids.length > 1, to: quote(`Key=InstanceIds,Values=${ids.join(",")}`), id: ids[0] };
+}
+/** SSM only takes the command and returns, so this waits for it (a few minutes at most) and shows what each machine said. `cat` keeps the AWS CLI from opening a pager. */
+function sendLine({ many, to, id }, windows, line) {
+  const send = `id=$(aws ssm send-command --targets ${to} --document-name ${windows ? "AWS-RunPowerShellScript" : "AWS-RunShellScript"} --parameters ${quote(JSON.stringify({ commands: [line] }))} --query Command.CommandId --output text) && echo "Sent. Waiting for the result..."`;
+  if (!many) return `(${send} && { sleep 3; aws ssm wait command-executed --command-id "$id" --instance-id ${id} 2>/dev/null; aws ssm get-command-invocation --command-id "$id" --instance-id ${id} --query '[Status,StandardOutputContent,StandardErrorContent]' --output text | cat; })`;
+  const list = 'aws ssm list-command-invocations --command-id "$id"';
+  return `(${send} && { sleep 5; for n in $(seq 60); do ${list} --query 'CommandInvocations[].Status' --output text | grep -qE 'Pending|InProgress|Delayed' || break; sleep 5; done; ${list} --details --query 'CommandInvocations[].[InstanceId,Status,CommandPlugins[0].Output]' --output text | cat; })`;
+}
 /** What the last step says while it waits, and once `done` returns what happened. It looks again on every refresh. */
 function waiter({ text, done }) {
   const w = el("p", text, "wait small dim");
@@ -493,20 +506,21 @@ function waiter({ text, done }) {
 /** A command as steps: copy it, paste it somewhere, come back. `command` is asked again whenever something changes, so it follows what is typed in the form. */
 function runner(target, command, wait) {
   const aws = target === "aws", windows = target === "windows", code = el("code"), line = box("cmd", code), where = el("div"), id = input(instance), name = input(profile);
-  id.placeholder = "i-0123456789abcdef0"; id.setAttribute("aria-label", "Instance ID"); name.placeholder = "optional"; name.setAttribute("aria-label", "AWS CLI profile");
-  const other = aws ? box("row", el("span", "Profile", "small"), name) : box("row", el("span", "Instance ID", "small"), id);
+  id.placeholder = "i-0123456789abcdef0, or tag:Role=web"; id.style.minWidth = "min(340px, 100%)"; id.setAttribute("aria-label", "Instances"); name.placeholder = "optional"; name.setAttribute("aria-label", "AWS CLI profile");
+  const other = aws ? box("row", el("span", "Profile", "small"), name) : box("row", el("span", "Instances", "small"), id, el("span", "One or more, or a tag", "small dim"));
   const text = () => {
     const plain = command(); if (!plain) return "";
     if (aws) return plain + (awsVia === "cli" && profile ? ` --profile ${quote(profile)}` : "");
-    return via === "ssm" ? sendLine(quote(instance || "INSTANCE_ID"), windows, plain.replace("| sudo sh", "| sh")) : plain;
+    if (via !== "ssm") return plain;
+    const to = machinesOf(instance); return to && sendLine(to, windows, plain.replace("| sudo sh", "| sh"));
   };
   const swap = (label, go) => button(label, () => { go(); show(); }, "text");
   const show = () => {
-    const now = text(); code.textContent = now || "Fill in the fields above first."; copy.disabled = !now;
+    const now = text(); code.textContent = now || (via === "ssm" && !aws && command() ? "Fill in the instances above first." : "Fill in the fields above first."); copy.disabled = !now;
     if (aws) { const cli = awsVia === "cli"; other.hidden = !cli;
       where.replaceChildren(el("p", cli ? "In a terminal on Linux, macOS or WSL, where the AWS CLI is signed in as an administrator." : "In AWS CloudShell, as an administrator.", "small"), box("row", !cli && shell, swap(cli ? "Use AWS CloudShell instead" : "Use the AWS CLI instead", () => { awsVia = cli ? "shell" : "cli"; })));
     } else if (target === "k8s") { other.hidden = true; where.replaceChildren(el("p", "In a terminal where kubectl works. It shows the cluster's name and asks before it does anything.", "small")); } else { const ssm = via === "ssm"; other.hidden = !ssm;
-      where.replaceChildren(el("p", ssm ? "Where the AWS CLI is signed in, such as CloudShell. The machine must be managed by Systems Manager, which keeps the command in its history." : windows ? "On the machine, in PowerShell as administrator." : "On the machine, in a terminal. It needs sudo.", "small"), swap(ssm ? "Run it on the machine instead" : "It is an EC2 instance: send it through AWS SSM", () => { via = ssm ? "direct" : "ssm"; }));
+      where.replaceChildren(el("p", ssm ? "Where the AWS CLI is signed in, such as CloudShell. The machines must be managed by Systems Manager, which keeps the command in its history. It says how each one did." : windows ? "On the machine, in PowerShell as administrator." : "On the machine, in a terminal. It needs sudo.", "small"), swap(ssm ? "Run it on the machine instead" : "On EC2: send it through AWS SSM, to one or several", () => { via = ssm ? "direct" : "ssm"; }));
     }
   };
   const shell = goto("https://console.aws.amazon.com/cloudshell/home", "Open CloudShell"); shell.target = "_blank"; shell.rel = "noopener";
@@ -515,6 +529,50 @@ function runner(target, command, wait) {
   id.oninput = () => { instance = id.value.trim(); show(); }; name.oninput = () => { profile = name.value.trim(); show(); };
   const list = el("ol", null, "todo"); list.append(step(el("strong", "Copy the command"), other, line, more), step(el("strong", "Run it"), where), step(el("strong", "Come back"), waiter(wait)));
   list.refresh = show; show(); return list;
+}
+const CAN = { system: "System monitor", websites: "Website monitor", logs: "Log watcher", docker: "Docker watcher" };
+const LOOKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of services", logs: "Last logs of services" };
+/** Hosts that only exist inside a network. The agent refuses those unless the machine names them. Public ones must not be on that list. */
+const isPrivate = (h) => !h.includes(".") || /\.(local|internal|lan|home|corp|intranet)$/.test(h) || /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(h);
+const words = (t) => [...new Set(t.value.split(/[\s,]+/).filter(Boolean))];
+/** Ticks for what a Linux machine should do and allow. `specs` is for the command, and `jobs` for the hub. */
+function wishes(had, changed) {
+  const ticks = (names, on) => Object.fromEntries(Object.entries(names).map(([k, text]) => { const c = el("input"), l = el("label", null, "check"); c.type = "checkbox"; c.checked = on.includes(k); l.append(c, text); c.onchange = show; return [k, { c, l }]; }));
+  const jobs = ticks(CAN, had.jobs || []), looks = ticks(LOOKS, had.checks || []), text = (key, hint) => { const i = input((had[key] || []).join(", ")); i.placeholder = hint; i.spellcheck = false; i.oninput = show; return i; };
+  const f = { units: text("units", "nginx, shop"), files: text("files", "/var/log/nginx/*.log"), urls: text("urls", "https://example.com") }, rows = { units: field("Services", f.units), files: field("Log files, optional", f.files), urls: field("Website addresses", f.urls) };
+  const on = (set) => Object.keys(set).filter((k) => set[k].c.checked), needsUnits = () => looks.service.c.checked || looks.logs.c.checked;
+  const read = () => ({ jobs: on(jobs), checks: on(looks), units: words(f.units), files: words(f.files), urls: words(f.urls) });
+  const problem = () => { const v = read(), log = v.jobs.includes("logs");
+    if (needsUnits() && !v.units.length) return "Name the services to look at.";
+    if (log && !v.units.length && !v.files.length) return "Name a service or a log file to watch.";
+    if ((needsUnits() || log) && v.units.some((u) => !/^[A-Za-z0-9@_][A-Za-z0-9@._:-]{0,100}$/.test(u))) return "A service's name looks like nginx or shop.service.";
+    if (log && v.files.some((x) => !/^\/[^\s'"\\]{1,300}$/.test(x))) return "Log files are full paths, such as /var/log/app.log.";
+    if (v.jobs.includes("websites") && (!v.urls.length || v.urls.some((u) => !/^https?:\/\//.test(u) || !URL.canParse(u)))) return "Website addresses start with https:// or http://.";
+    return ""; };
+  const specs = () => { const v = read(), out = [], units = v.units.map((u) => " --unit " + u).join("");
+    if (v.checks.length) out.push("checks " + v.checks.join(" ") + (needsUnits() ? units : ""));
+    if (v.jobs.includes("logs")) out.push("logs" + units + v.files.map((x) => " --file " + x).join(""));
+    if (v.jobs.includes("websites")) out.push("websites" + [...new Set(v.urls.map((u) => new URL(u).hostname))].filter(isPrivate).map((h) => " --site " + h).join(""));
+    for (const k of ["system", "docker"]) if (v.jobs.includes(k)) out.push(k);
+    return out; };
+  const plan = () => { const v = read(), opts = { system: {}, docker: {}, logs: { units: v.units, files: v.files }, websites: { urls: v.urls } }; return v.jobs.map((job) => ({ job, options: opts[job] })); };
+  function show() { rows.units.hidden = !needsUnits() && !jobs.logs.c.checked; rows.files.hidden = !jobs.logs.c.checked; rows.urls.hidden = !jobs.websites.c.checked; fields.hidden = Object.values(rows).every((x) => x.hidden); changed?.(); }
+  const fields = box("fields", ...Object.values(rows)), node = box("", el("h3", "Jobs"), box("ticks", ...Object.values(jobs).map((x) => x.l)), el("h3", "Checks you and the AI can ask for"), box("ticks", ...Object.values(looks).map((x) => x.l)), fields);
+  queueMicrotask(show); return { node, read, problem, specs, plan };
+}
+/** What was ticked last time, so that the next agent starts the same. Only in this browser. */
+const usual = { get() { try { const v = JSON.parse(localStorage.getItem("libero-usual")); if (v && Array.isArray(v.jobs)) return v; } catch {} return { jobs: ["system"], checks: ["disk", "processes", "ports"] }; }, set(v) { try { localStorage.setItem("libero-usual", JSON.stringify(v)); } catch {} } };
+/** Updates a Linux agent and allows several things in one command. The jobs still have to be turned on here, which the button does. */
+function bulk(a, wait) {
+  const id = a.id, now = () => last.agents.find((x) => x.id === id), have = a.status?.checks || [], jobs = a.assignment.jobs, opt = (job, key) => jobs.find((j) => j.job === job)?.options[key] || [];
+  const w = wishes({ jobs: jobs.map((j) => j.job).filter((j) => j in CAN), checks: [...new Set(have.map((c) => c.split(":")[0]))], units: [...new Set([...opt("logs", "units"), ...have.filter((c) => c.includes(":")).map((c) => c.slice(c.indexOf(":") + 1))])], files: opt("logs", "files"), urls: opt("websites", "urls") }, () => sync());
+  const problem = el("p", "", "small late"), run = runner("linux", () => (w.problem() ? "" : installLine([], w.specs())), wait);
+  const missing = () => w.plan().filter((j) => !now()?.assignment.jobs.some((x) => x.job === j.job));
+  const turnOn = button("Turn on the new jobs here", async () => { const plan = now().assignment; if (await act(`/api/agents/${id}/assignment`, { ...plan, jobs: [...plan.jobs, ...missing()] })) { buildAgent(id); sync(); } });
+  const last_ = step(el("strong", "Turn on the new jobs"), el("p", "The command only allows them. The hub still has to ask for them.", "small dim"), box("row", turnOn));
+  run.append(last_);
+  const sync = () => { const p = w.problem(); problem.textContent = p; problem.hidden = !p; run.refresh(); last_.hidden = !!p || !missing().length; };
+  return [w.node, problem, run];
 }
 /** The region comes from the agent's own report, so only something that looks like one gets into a command. */
 const atHome = (a) => (/^[a-z]{2}(-[a-z]+)+-\d$/.test(a.status?.region || "") ? ["--region", a.status.region] : []);
@@ -808,6 +866,11 @@ function buildAgent(id) {
     run: async () => { if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/"; } }), "danger");
   $("a-end").replaceChildren(el("h2", "Delete"), box("card", box("row", el("span", "Cuts it off and deletes what the hub knows about it.", "dim grow"), remove)));
   $("a-forms").replaceChildren(el("h2", "Jobs"), box("card", el("p", `Tick all that this agent should do. The ${isAws(a) ? "agent's IAM role" : "machine's own policy"} has the last word. Press ? to see what a job needs.`, "dim"), jobs, save));
+  if (target === "linux" && !a.old) {
+    const more = el("details"); more.append(el("summary", "Allow several at once, on this machine or through SSM"), el("p", "One command for everything you tick. It also updates the agent, and never takes anything away.", "small dim"),
+      ...bulk(a, { text: "What the machine allows shows up here by itself.", done: () => false }));
+    const card = box("card", more); card.style.marginTop = "10px"; $("a-forms").append(card);
+  }
   $("a-ai").replaceChildren(el("h2", "AI"), box("card", el("p", "It explains issues and answers your questions. It stops when the credit for the day is used up.", "dim"), box("fields", field("Model", model), field("Daily credit, USD", budget)), saveAi));
   $("a-secrets").replaceChildren(...(isAws(a) ? [] : [el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret)]));
 }
@@ -907,7 +970,7 @@ function drawSettings() {
 
 // ---- Add an agent ----
 // Before the first agent the form is simply there. After that it hides behind the plus sign.
-let adding = false, waitingFor = null;
+let adding = false, waitingFor = null, wish = null;
 function drawAdd() {
   const first = !last.agents.length, code = !$("code").hidden;
   $("addbox").hidden = !(first || adding);
@@ -915,24 +978,37 @@ function drawAdd() {
   $("add").hidden = code;
   $("addclose").hidden = first;
 }
-function closeAdd() { adding = false; waitingFor = null; $("code").hidden = true; $("code").replaceChildren(); $("name").value = ""; drawAdd(); }
+function closeAdd() { adding = false; waitingFor = null; $("code").hidden = true; $("code").replaceChildren(); $("name").value = ""; $("machines").value = 1; drawAdd(); }
+/** Only the Linux installer can allow things and take a code for several machines. */
+function drawTarget() {
+  const linux = $("add-target").value === "linux"; $("add-count").hidden = !linux;
+  wish = linux ? wishes(usual.get(), addNote) : null; $("add-more").replaceChildren(...(wish ? [wish.node] : [])); addNote();
+}
+function addNote() {
+  const n = Number($("machines").value), name = $("name").value || "web";
+  $("add-note").textContent = !wish ? TARGETS[$("add-target").value].note : n > 1 ? `One command for all of them. They are called ${name}-1, ${name}-2 and so on, and you approve each one.` : "The command allows this on the machine, and the jobs start when you approve the agent.";
+}
+$("add-target").replaceChildren(...Object.entries(TARGETS).map(([k, t]) => { const o = el("option", t.label); o.value = k; return o; }));
+$("add-target").onchange = drawTarget; $("name").oninput = addNote; $("machines").oninput = addNote; drawTarget();
 $("addopen").onclick = () => { adding = true; drawAdd(); $("name").focus(); };
 $("addclose").onclick = closeAdd;
 $("add").onsubmit = async (ev) => {
   ev.preventDefault();
-  const name = $("name").value, r = await act("/api/enrollments", { name });
+  const problem = wish?.problem(); if (problem) { fail(problem); return; }
+  const name = $("name").value.trim(), target = $("add-target").value, machines = wish ? Number($("machines").value) : 1, t = TARGETS[target], specs = wish ? wish.specs() : [];
+  const r = await act("/api/enrollments", { name, machines, ...(wish && { jobs: wish.plan() }) });
   if (!r) return;
-  const target = pick([["", "Specify target…"], ...Object.entries(TARGETS).map(([k, t]) => [k, t.label])], "");
-  const helper = box(""); helper.hidden = true;
-  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (!t) return;
-    helper.replaceChildren(el("p", t.note, "dim"), runner(target.value, () => t.command(last.agent_url, r.code), { text: "Waiting for the agent to register. Then you compare its fingerprint here.", done: () => false })); };
-  const picker = field("Get a command that installs the agent", target); picker.style.cssText = "max-width: 320px; margin: 16px 0 10px";
-  const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again. This closes when the agent registers.`);
-  intro.className = "grow";
-  $("code").replaceChildren(box("row", intro, button("Dismiss", closeAdd)), box("row", el("code", r.code, "fp"), copier("Copy code", () => r.code)), el("p", `Agents connect to ${last.agent_url}`, "dim small"), picker, helper);
-  $("code").hidden = false; $("name").value = "";
-  adding = true; waitingFor = { name, since: r.expires_at - 15 * 60_000 }; drawAdd();
+  if (wish) usual.set(wish.read());
+  const since = r.expires_at - (machines > 1 ? 3_600_000 : 900_000), until = new Date(r.expires_at).toLocaleTimeString(), came = () => arrived({ name, since, machines }).length;
+  const intro = el("p", machines > 1 ? `The code in this command works for ${machines} machines, until ${until}, and won't be shown again.` : `For ${name}. The code in this command works once, until ${until}, and won't be shown again. This closes when the agent registers.`, "grow");
+  $("code").replaceChildren(box("row", intro, button("Dismiss", closeAdd)), wish ? "" : el("p", t.note, "dim small"),
+    runner(target, () => (wish ? installLine([last.agent_url, r.code], specs) : t.command(last.agent_url, r.code)), { text: machines > 1 ? `Waiting for ${machines} machines. Each one prints its fingerprint, and you compare it here.` : "Waiting for the agent to register. Then you compare its fingerprint here.", done: () => machines > 1 && came() > 0 && `${came()} of ${machines} registered. Approve them above.` }),
+    box("row", el("span", `Code only, for agents that connect to ${last.agent_url}`, "dim small"), copier("Copy code", () => r.code)));
+  $("code").hidden = false;
+  adding = true; waitingFor = { name, since, machines }; drawAdd();
 };
+/** The agents that came with a code. Those of a code for several machines have a number after the name. */
+function arrived({ name, since, machines }) { return last.agents.filter((a) => a.created_at >= since && (machines > 1 ? a.name.startsWith(name + "-") && /^\d+$/.test(a.name.slice(name.length + 1)) : a.name === name)); }
 
 addEventListener("hashchange", open);
 refresh().then(open);

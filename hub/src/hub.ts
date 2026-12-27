@@ -14,6 +14,7 @@ import { hasVault, isSealed, NO_VAULT, seal, unseal } from "./vault";
 import { isOld, LATEST } from "./version";
 
 const CODE_TTL_MS = 15 * 60_000;
+const CODE_TTL_MANY_MS = 3_600_000; // for several machines, which may take a while
 const PENDING_TTL_MS = 24 * 3_600_000;
 const CLOCK_SKEW_MS = 120_000;
 const MAX_ISSUES = 20;
@@ -192,6 +193,10 @@ export class Hub extends DurableObject<Env> {
     if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'slack_threads'").toArray().length) {
       this.sql.exec("INSERT OR IGNORE INTO talks (channel_id, root, alert_id, issue_id, last_at, closed) SELECT channel_id, ts, alert_id, issue_id, last_at, closed FROM slack_threads; DROP TABLE slack_threads");
     }
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(enrollments)").toArray().some((c) => c.name === "uses")) {
+      // How many machines may still use the code, whether they are numbered, and the jobs they start with.
+      this.sql.exec("ALTER TABLE enrollments ADD COLUMN uses INTEGER NOT NULL DEFAULT 1; ALTER TABLE enrollments ADD COLUMN numbered INTEGER NOT NULL DEFAULT 0; ALTER TABLE enrollments ADD COLUMN assignment TEXT");
+    }
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "wait")) {
       // Steps: a channel with a wait (in minutes) hears about an alert only if nobody reacted to it by then.
       this.sql.exec(`
@@ -260,7 +265,8 @@ export class Hub extends DurableObject<Env> {
 
   // ---- Admin ----
 
-  async createEnrollment(name: string, actor: string) {
+  /** With several machines, the code works once for each, and they are called name-1, name-2 and so on. */
+  async createEnrollment(name: string, machines: number, start: Assignment | null, actor: string) {
     // It becomes an argument of the install command, so it must not look like an option.
     let code: string;
     do code = b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -268,14 +274,18 @@ export class Hub extends DurableObject<Env> {
     const hash = b64url(await sha256(code));
     const now = Date.now();
     this.tidy(now);
-    const taken =
-      this.sql.exec("SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL", name).toArray().length > 0;
-    if (taken) return { ok: false as const, error: "An agent already has that name." };
+    if (machines === 1 && this.nameTaken(name)) return { ok: false as const, error: "An agent already has that name." };
     // A new code for the same name cancels the previous one.
     this.sql.exec("DELETE FROM enrollments WHERE name = ?", name);
-    this.sql.exec("INSERT INTO enrollments VALUES (?, ?, ?)", hash, name, now + CODE_TTL_MS);
+    const until = now + (machines > 1 ? CODE_TTL_MANY_MS : CODE_TTL_MS);
+    this.sql.exec("INSERT INTO enrollments (code_hash, name, expires_at, uses, numbered, assignment) VALUES (?, ?, ?, ?, ?, ?)",
+      hash, name, until, machines, machines > 1 ? 1 : 0, start && JSON.stringify(start));
     this.log(actor, "enrollment.created", name);
-    return { ok: true as const, code, expires_at: now + CODE_TTL_MS };
+    return { ok: true as const, code, expires_at: until };
+  }
+
+  private nameTaken(name: string): boolean {
+    return this.sql.exec("SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL", name).toArray().length > 0;
   }
 
   /** Lets a pending agent in. The admin sends the fingerprint they compared, so what is approved is what they saw. */
@@ -1010,7 +1020,7 @@ export class Hub extends DurableObject<Env> {
         };
       });
     const enrolling = this.sql
-      .exec<{ name: string; expires_at: number }>("SELECT name, expires_at FROM enrollments ORDER BY expires_at")
+      .exec<{ name: string; expires_at: number; uses: number }>("SELECT name, expires_at, uses FROM enrollments ORDER BY expires_at")
       .toArray();
     const quiet: Record<string, string[]> = {};
     const issues = this.sql
@@ -1056,24 +1066,28 @@ export class Hub extends DurableObject<Env> {
     const hash = b64url(await sha256(code));
     // No awaits from here on, so a code cannot be used twice at once.
     const row = this.sql
-      .exec<{ name: string }>("SELECT name FROM enrollments WHERE code_hash = ? AND expires_at > ?", hash, Date.now())
+      .exec<{ name: string; numbered: number; assignment: string | null }>("SELECT name, numbered, assignment FROM enrollments WHERE code_hash = ? AND expires_at > ? AND uses > 0", hash, Date.now())
       .toArray()[0];
     if (!row) return refused;
     if (this.sql.exec("SELECT 1 FROM agents WHERE public_key = ?", publicKey).toArray().length) return refused;
     const id = crypto.randomUUID();
-    this.sql.exec("DELETE FROM enrollments WHERE code_hash = ?", hash);
+    this.sql.exec("UPDATE enrollments SET uses = uses - 1 WHERE code_hash = ?", hash);
+    this.sql.exec("DELETE FROM enrollments WHERE code_hash = ? AND uses <= 0", hash);
+    let name = row.name;
+    if (row.numbered) for (let n = 1; this.nameTaken((name = `${row.name}-${n}`)); n++);
     this.sql.exec(
-      "INSERT INTO agents (id, name, public_key, box_key, created_at, status) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO agents (id, name, public_key, box_key, created_at, status, assignment) VALUES (?, ?, ?, ?, ?, ?, ?)",
       id,
-      row.name,
+      name,
       publicKey,
       boxKey,
       Date.now(),
       agent.platform === "aws" ? JSON.stringify(cleanStatus({ platform: "aws" })) : null, // the page says where to find its fingerprint
+      agent.platform === "aws" ? null : row.assignment, // it gets this once it is approved
     );
-    this.log(row.name, "agent.enrolled", row.name);
-    this.alert("approval", { id, name: row.name }, "Waiting for your approval", "Compare its fingerprint on the page before you approve it.");
-    return { ok: true as const, agent_id: id, name: row.name };
+    this.log(name, "agent.enrolled", name);
+    this.alert("approval", { id, name }, "Waiting for your approval", "Compare its fingerprint on the page before you approve it.");
+    return { ok: true as const, agent_id: id, name };
   }
 
   async fetch(request: Request): Promise<Response> {

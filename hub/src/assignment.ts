@@ -37,6 +37,13 @@ export function parseAssignment(body: Record<string, unknown>): Assignment | str
   return { jobs, model, daily_budget_usd: budget };
 }
 
+/** What a new Linux agent starts with once it is approved. Null for nothing. */
+export function parseStart(value: unknown): Assignment | string | null {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.some((j) => !["system", "logs", "docker", "websites"].includes(j?.job))) return "Unknown job.";
+  return value.length ? parseAssignment({ jobs: value, model: null, daily_budget_usd: 0 }) : null;
+}
+
 function parseJob(name: unknown, options: Record<string, unknown>): Job | string {
   switch (name) {
     case "system": {

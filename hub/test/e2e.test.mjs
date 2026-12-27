@@ -1029,6 +1029,31 @@ test("Telegram: the same conversations, by replies and commands", async () => {
   }
 });
 
+test("a code for several machines, and jobs that start with the approval", async () => {
+  const api = async (path, body) => { const r = await post(DEV, path, body); return { status: r.status, ...(await r.json()) }; };
+  const state = async () => (await fetch(DEV + "/api/state")).json(), join = async (code) => { const k = keypair(), r = await post(DEV, "/agent/enroll", enrollBody(k, code, DEV)); return { k, status: r.status, ...(await r.json()) }; };
+  const jobs = [{ job: "system" }, { job: "logs", options: { units: ["nginx"] } }];
+  for (const bad of [{ machines: 0 }, { machines: 26 }, { machines: 1.5 }, { machines: "2" }, { jobs: [{ job: "aws-live" }] }, { jobs: [{ job: "logs" }] }, { jobs: "system" }, { machines: 2, name: "x".repeat(61) }]) {
+    assert.equal((await api("/api/enrollments", { name: "fleet", ...bad })).status, 400, JSON.stringify(bad));
+  }
+  // One of the names is taken already, so that number is left out.
+  await join((await api("/api/enrollments", { name: "fleet-2" })).code);
+  const { code, expires_at } = await api("/api/enrollments", { name: "fleet", machines: 3, jobs });
+  assert.ok(expires_at > Date.now() + 50 * 60_000);
+  assert.equal((await state()).enrolling.find((e) => e.name === "fleet").uses, 3);
+  const all = await Promise.all([1, 2, 3, 4, 5].map(() => join(code))), ok = all.filter((x) => x.status === 200);
+  assert.deepEqual([ok.map((x) => x.name).sort(), all.filter((x) => x.status === 403).length], [["fleet-1", "fleet-3", "fleet-4"], 2]);
+  assert.ok(!(await state()).enrolling.some((e) => e.name === "fleet"));
+  // Nothing starts before someone compared the fingerprint. Then it has its jobs at once.
+  const a = ok[0], open = () => new WebSocket(DEV.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": a.agent_id } });
+  await assert.rejects(new Promise((yes, no) => { const ws = open(); ws.onopen = yes; ws.onerror = () => no(new Error("refused")); }));
+  assert.deepEqual((await state()).agents.find((x) => x.id === a.agent_id).assignment.jobs.map((j) => j.job), ["system", "logs"]);
+  await api(`/api/agents/${a.agent_id}/approve`, { fingerprint: printOf(a.k.pub, a.k.box) });
+  const config = await new Promise((yes) => { const ws = open(); ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "challenge") ws.send(JSON.stringify({ v: 1, type: "auth", signature: a.k.sign(authText(a.agent_id, m.nonce, DEV)) })); if (m.type === "config") { yes(m); ws.close(); } }; });
+  assert.deepEqual([config.jobs.map((j) => j.job), config.jobs[1].options.units, config.model], [["system", "logs"], ["nginx"], ""]);
+  for (const x of (await state()).agents.filter((y) => y.name.startsWith("fleet"))) await api(`/api/agents/${x.id}/revoke`, {});
+});
+
 test("steps: the next one hears only if nobody reacted, or if the first can't be reached", async () => {
   const got = [], base = "http://localhost:8804";
   let down = "";

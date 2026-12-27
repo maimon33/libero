@@ -1,5 +1,5 @@
 import { requireAdmin, type Env } from "./auth";
-import { parseAssignment } from "./assignment";
+import { parseAssignment, parseStart } from "./assignment";
 import { lookupCall, modelCall, signedCall, threadCall } from "./gateway";
 import { MODELS } from "./models";
 import { LATEST } from "./version";
@@ -112,7 +112,11 @@ export default {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(name)) {
           return json({ error: "Use letters, digits, dots, dashes or underscores (63 at most)." }, 400);
         }
-        const result = await hub.createEnrollment(name, admin);
+        const machines = body.machines ?? 1, start = parseStart(body.jobs);
+        if (typeof machines !== "number" || !Number.isInteger(machines) || machines < 1 || machines > 25) return json({ error: "A code works for 1 to 25 machines." }, 400);
+        if (machines > 1 && name.length > 60) return json({ error: "Use a shorter name, because each machine gets a number after it." }, 400);
+        if (typeof start === "string") return json({ error: start }, 400);
+        const result = await hub.createEnrollment(name, machines, start, admin);
         return result.ok ? json(result, 201) : json({ error: result.error }, 409);
       }
       const done = (error: string | null) => (error ? json({ error }, 409) : json({ ok: true }));

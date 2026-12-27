@@ -12,8 +12,9 @@ curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/setup-hub.sh |
 Or [fork this repo](https://github.com/maimon33/libero/fork) and let GitHub run it on your own Cloudflare account,
 with nothing to install: [how](docs/hub.md#from-your-own-fork).
 
-**2. Add an agent.** On the page, choose **Create code**, then **Specify target**. Copy the line from there, because it holds
-your code and the address that agents use on your account. It looks like this:
+**2. Add an agent.** On the page, choose **+** next to **Agents**, say where it runs, and on Linux tick what it may do. Then choose
+**Create the command** and copy the line, because it holds your code and the address that agents use on your account. It
+looks like this:
 
 ```bash
 # Linux
