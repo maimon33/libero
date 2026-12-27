@@ -136,7 +136,7 @@ sudo rm -rf /usr/local/bin/liberod /etc/systemd/system/liberod.service /etc/libe
 
 ### Stored data
 
-An agent's page shows what the agent itself uses on the machine, and what the hub keeps for it. There you can delete its
+Under **Manage**, an agent's page shows what the agent itself uses on the machine, and what the hub keeps for it. There you can delete its
 history, check answers, alerts and AI call records. Open issues stay, and today's AI calls too, because they count
 towards the daily credit. **Settings** shows the size of the whole database, and what deleted agents left behind.
 
@@ -178,11 +178,16 @@ to some agents and some types.
 
 | Channel | You need |
 |---|---|
-| Slack app, with replies | your own Slack app: [step by step](slack.md). You can answer alerts and ask the AI in their threads |
-| Slack webhook, one way | an app with an incoming webhook |
+| Slack app | your own Slack app: [step by step](slack.md). You can answer alerts and ask the AI in their threads |
+| Slack webhook | an app with an incoming webhook |
 | Telegram | your own bot: [step by step](telegram.md). You can answer alerts and ask the AI there |
 | Email | Cloudflare Email Service: add the sender's domain and verify the receiving address. That is free. |
 | Webhook | an https address |
+
+**Steps.** With more than one channel, choose when each one hears. Those **At once** get every alert that you picked for
+them. A later step, such as **After 15 minutes**, hears about a new issue or a silent agent only if nobody reacted by
+then: no answer in Slack or Telegram, no question or check on its page, not dismissed and not closed. If a step can't be
+reached at all, the next one hears right away. When the problem is over, everyone who heard about it is told.
 
 - With an AI model, a new issue waits up to 45 seconds so that the explanation can go with it. If the issue is over by
   then, nothing is sent.

@@ -33,10 +33,10 @@ The hub reads these messages once, to find the numbers of the chat and the peopl
 
 ## 3. Connect it to the hub
 
-1. In the hub, open **Settings** and choose the type **Telegram**.
+1. In the hub, open **Settings** and press **Telegram**.
 2. Paste the token and press **Find my chat**.
 3. Pick yourself in the chat you want. In a group, pick each person who may answer.
-4. Choose which alerts and agents this is for, then click **Add and send a test**. The test should be in the chat.
+4. Choose when it hears about alerts, and which ones, then click **Add and send a test**. The test should be in the chat.
 
 The hub also tells Telegram to send it the bot's messages, and fills the bot's command menu.
 
@@ -98,6 +98,6 @@ If the token leaks, send `/revoke` to @BotFather. Then remove the channel in the
 | Answers stopped after another program used the bot | Remove the channel and add it again. That connects the bot to the hub again |
 | "Telegram gave that group a new number" | This happens when a group grows or changes its settings. Remove the channel, then add it again with **Find my chat** |
 | 🤷 on your own message | You are not on the list. Remove the channel and add it again with yourself |
-| "Choose an AI model" | On the agent's page, pick a model and a daily credit |
+| "Choose an AI model" | On the agent's page, under **AI and memory**, pick a model and a daily credit |
 
 The hub's **Settings** page shows the last error for each channel.

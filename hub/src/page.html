@@ -13,13 +13,31 @@
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
 a { color: inherit; }
-nav { border-bottom: 1px solid var(--line); background: var(--card); }
-nav > div { max-width: 1080px; margin: 0 auto; padding: 0 20px; display: flex; align-items: center; gap: 4px; height: 56px; }
-nav strong { font-size: 17px; margin-right: 16px; }
-nav a { padding: 6px 12px; border-radius: 7px; text-decoration: none; color: var(--dim); }
-nav a:hover, nav a[aria-current] { color: var(--ink); background: var(--bg); }
-#who { margin-left: auto; color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 72px; }
+#frame { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+#side { background: var(--card); border-right: 1px solid var(--line); }
+#side > div { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 20px 14px; display: flex; flex-direction: column; gap: 2px; }
+#side strong { font-size: 18px; padding: 0 10px; } #side .brand { display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; }
+#side a { padding: 8px 10px; border-radius: 7px; text-decoration: none; display: flex; align-items: center; gap: 9px; min-width: 0; }
+#side a:hover, #side a[aria-current] { background: var(--bg); } #side a[aria-current] { font-weight: 600; }
+#side a span.name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #side a small { font-size: 13px; font-weight: 400; }
+#side .group { padding: 16px 10px 4px; font-size: 13px; color: var(--dim); } #side .foot { margin-top: auto; padding-top: 16px; display: grid; gap: 2px; }
+#menu { display: none; } #links { display: contents; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; } .badge { background: var(--bad); color: var(--card); border-radius: 20px; padding: 0 8px; font-size: 13px; }
+#who { padding: 2px 10px; color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main { width: 100%; max-width: 1120px; padding: 22px 32px 72px; min-width: 0; }
+#path { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; color: var(--dim); margin-bottom: 10px; } #path a { color: var(--dim); } #path span[aria-current] { color: var(--ink); overflow-wrap: anywhere; }
+.tabs { display: flex; flex-wrap: wrap; gap: 0 24px; border-bottom: 1px solid var(--line); margin: 14px 0 22px; } .tabs a { padding: 9px 0; text-decoration: none; color: var(--dim); border-bottom: 3px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--ink); } .tabs a[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--ink); } .tabbed > h2:first-child, .tabbed > :first-child > h2:first-child, .tabbed > :first-child > .head:first-child { margin-top: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin-top: 16px; } .tile { display: flex; flex-direction: column; gap: 8px; } .tile .top { display: flex; align-items: center; gap: 10px; } .tile .top strong { flex: 1; } .tile .top svg, .setup svg, .method svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--dim); }
+.tile > p { flex: 1; color: var(--dim); font-size: 14px; margin: 0; overflow-wrap: anywhere; } .tile > a { align-self: flex-start; } .tile.off { background: none; border-style: dashed; }
+a.button { display: inline-block; border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; background: var(--card); text-decoration: none; } a.button:hover { border-color: var(--dim); }
+.steps { list-style: none; margin: 0; padding: 0; } .steps > li { display: grid; grid-template-columns: 108px 14px minmax(0, 1fr); gap: 14px; padding-bottom: 22px; position: relative; } .steps > li > .when { text-align: right; font-size: 14px; color: var(--dim); padding-top: 14px; }
+.steps > li > i { width: 12px; height: 12px; border-radius: 50%; background: var(--ink); margin-top: 19px; position: relative; z-index: 1; } .steps > li:not(:last-child)::before { content: ""; position: absolute; left: 127px; top: 24px; bottom: -20px; width: 2px; background: var(--line); }
+.method .top { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; } .method .what { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+button.setup { background: none; border: 1px dashed var(--dim); border-radius: 12px; padding: 12px 16px; display: flex; align-items: center; gap: 12px; text-align: left; } button.setup > span { flex: 1; }
+.todo { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 16px; counter-reset: todo; } .todo > li { counter-increment: todo; display: grid; grid-template-columns: 26px minmax(0, 1fr); column-gap: 12px; align-items: start; } .todo > li::before { content: counter(todo); width: 26px; height: 26px; border: 1px solid var(--dim); border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 600; grid-row: span 9; } .todo > li > * { grid-column: 2; margin-bottom: 4px; } .todo > li > strong { font-weight: 600; padding-top: 1px; }
+.cmd { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 6px 0 2px; } .cmd code { flex: 1; min-width: 0; padding: 9px 12px; font: 13px/1.6 ui-monospace, monospace; background: var(--bg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .cmd.all code { white-space: pre-wrap; overflow-wrap: anywhere; } .cmd button { border: 0; border-radius: 0; border-left: 1px solid var(--line); } .cmd button.primary { border: 0; }
+button.text { border: 0; padding: 0; background: none; text-decoration: underline; font-size: 13px; color: var(--dim); justify-self: start; } .wait::before { content: ""; display: inline-block; width: 9px; height: 9px; border: 2px solid var(--warn); border-radius: 50%; margin-right: 8px; } .wait.done { color: var(--ok); } .wait.done::before { background: var(--ok); border-color: var(--ok); }
 h1 { font-size: 28px; line-height: 1.25; margin: 0 0 4px; text-wrap: balance; } h2 { font-size: 17px; margin: 36px 0 12px; } h3 { font-size: 15px; margin: 22px 0 6px; }
 p { margin: 0 0 8px; } .dim { color: var(--dim); } .small { font-size: 13px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; } .grow { margin-right: auto; }
@@ -68,12 +86,18 @@ textarea { min-height: 76px; font-family: ui-monospace, monospace; font-size: 13
 pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 #error { color: var(--bad); } #error:empty { display: none; }
 .empty { text-align: center; padding: 36px 16px; color: var(--dim); }
-@media (max-width: 520px) { nav strong { margin-right: 4px; } #who { display: none; } h1 { font-size: 24px; } }
+@media (max-width: 860px) { #frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; } #side { border-right: 0; border-bottom: 1px solid var(--line); } #side > div { position: static; height: auto; padding: 10px 14px; } #side .brand { padding: 0; } #menu { display: block; } #links { display: none; } #side.open #links { display: contents; } main { padding: 18px 16px 64px; } }
+@media (max-width: 520px) { h1 { font-size: 24px; } .steps > li { grid-template-columns: minmax(0, 1fr); gap: 4px; } .steps > li > .when { text-align: left; padding: 0; } .steps > li > i, .steps > li::before { display: none; } }
 </style>
 </head>
 <body>
-<nav><div><strong>Libero</strong><a href="#/">Home</a><a href="#/alerts">Alerts</a><a href="#/settings">Settings</a><span id="who"></span></div></nav>
+<div id="frame">
+<nav id="side" aria-label="Main"><div>
+  <div class="brand"><strong>Libero</strong><button id="menu" type="button" aria-expanded="false" aria-controls="links">Menu</button></div>
+  <div id="links"></div>
+</div></nav>
 <main>
+  <div id="path"></div>
   <p id="error" role="alert"></p>
 
   <section id="v-home" hidden>
@@ -90,16 +114,12 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
 
   <section id="v-agent" hidden>
     <div id="a-head"></div>
-    <div id="a-update"></div>
-    <div id="a-now"></div>
-    <div id="a-issues"></div>
-    <div id="a-history"></div>
-    <div id="a-checks"></div>
-    <div id="a-facts"></div>
-    <div id="a-stored"></div>
-    <div id="a-forms"></div>
-    <div id="a-notes"></div>
-    <div id="a-past"></div>
+    <div id="a-tabs"></div>
+    <div data-tab="overview" class="tabbed"><div id="a-top"></div><div id="a-update"></div><div id="a-now"></div><div id="a-history"></div><div id="a-tiles"></div><div id="a-recent"></div></div>
+    <div data-tab="issues" class="tabbed"><div id="a-issues"></div><div id="a-past"></div></div>
+    <div data-tab="jobs" class="tabbed"><div id="a-forms"></div><div id="a-checks"></div></div>
+    <div data-tab="ai" class="tabbed"><div id="a-ai"></div><div id="a-notes"></div></div>
+    <div data-tab="manage" class="tabbed"><div id="a-facts"></div><div id="a-stored"></div><div id="a-secrets"></div><div id="a-end"></div></div>
   </section>
 
   <section id="v-report" hidden>
@@ -120,17 +140,20 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
 
   <section id="v-settings" hidden>
     <h1>Settings</h1>
-    <h2>Notifications</h2>
-    <p class="dim">Alerts are always on the Alerts page. Add a channel to get them somewhere else too.</p>
-    <div id="channels" class="stack"></div>
-    <div id="ch-add" class="card"></div>
-    <h2>Storage</h2>
-    <p id="st-note" class="dim"></p>
-    <div id="storage" class="card list"></div>
-    <h2>Activity</h2>
-    <div id="events" class="card list"></div>
+    <div id="s-tabs"></div>
+    <div data-tab="notifications" class="tabbed">
+      <h2>Who hears about a problem, and when</h2>
+      <p id="s-note" class="dim"></p>
+      <ol id="channels" class="steps"></ol>
+      <h2 id="s-more"></h2>
+      <div id="s-types" class="tiles"></div>
+      <div id="ch-add" class="card" hidden></div>
+    </div>
+    <div data-tab="storage" class="tabbed"><p id="st-note" class="dim"></p><div id="storage" class="card list"></div></div>
+    <div data-tab="activity" class="tabbed"><p class="dim">What people and agents did here. The last 50 are shown.</p><div id="events" class="card list"></div></div>
   </section>
 </main>
+</div>
 <dialog id="danger" aria-labelledby="danger-title"></dialog>
 <script nonce="__NONCE__">
 const $ = (id) => document.getElementById(id);
@@ -143,6 +166,12 @@ const field = (label, input) => { const l = el("label", label, "field"); l.appen
 const pick = (list, value) => { const p = el("select"); for (const [v, text] of list) { const o = el("option", text); o.value = v; p.append(o); } p.value = value; return p; };
 const input = (value, type = "text") => { const i = el("input"); i.type = type; i.value = value; if (type === "number") { i.step = "any"; i.min = 0; } if (type === "password") i.autocomplete = "new-password"; return i; };
 const copier = (label, text) => { const b = button(label, async () => { await navigator.clipboard.writeText(text()); b.textContent = "Copied"; setTimeout(() => { b.textContent = label; }, 2000); }); return b; };
+const SVG = "http://www.w3.org/2000/svg";
+const shape = (tag, attrs) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+const ICONS = { gauge: "M4 17a8 8 0 1 1 16 0M12 17l4-5", lines: "M5 6h14M5 12h14M5 18h8", globe: "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16", chat: "M4 5h16v11H9l-5 4z", box: "M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8", mail: "M4 6h16v12H4zM4 7l8 6 8-6", code: "M9 8l-5 4 5 4M15 8l5 4-5 4", send: "M4 12l16-7-5 15-4-6z", prompt: "M4 6l5 5-5 5M12 17h8", shield: "M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z", bolt: "M13 3L5 13h6l-1 8 8-11h-6z", coin: "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M12 7v10M15 9.5c-1-1.500-5-1.500-5 .5s5 1 5 3-4 2-5.500.5" };
+const icon = (name) => { const i = shape("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }); i.append(shape("path", { d: ICONS[name] })); return i; };
+const out = (href, text) => { const a = link(href, text); a.target = "_blank"; a.rel = "noopener"; return a; }, step = (...parts) => { const li = el("li"); li.append(...parts); return li; };
+const goto = (href, text) => { const a = link(href, text); a.className = "button"; return a; };
 const usd = (n) => "$" + (n && n < 0.1 ? n.toFixed(4) : n.toFixed(2));
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -233,25 +262,56 @@ async function refresh() {
     if (turn < shown) return; // a slow answer must not bring back what was already dealt with
     shown = turn; last = s; if ($("error").dataset.from === "refresh") fail("");
   } catch { fail("Can't reach the hub. If this stays, reload the page to sign in again.", "refresh"); return; }
-  $("who").textContent = last.admin;
   await draw();
 }
 
 // ---- Views. draw() runs on every refresh and leaves forms alone; open() runs when a view opens. ----
-const route = () => { const [, view = "", id = ""] = location.hash.split("/"); return { view: ["alerts", "settings", "agent", "report"].includes(view) ? view : "home", id }; };
+const AGENT_TABS = { overview: "Overview", issues: "Issues", jobs: "Jobs", ai: "AI and memory", manage: "Manage" }, SETTINGS_TABS = { notifications: "Notifications", storage: "Storage", activity: "Activity" };
+const route = () => {
+  const [, v = "", a = "", b = ""] = location.hash.split("/"), view = ["alerts", "settings", "agent", "report"].includes(v) ? v : "home";
+  return { view, id: view === "settings" ? "" : a, tab: view === "agent" ? (Object.hasOwn(AGENT_TABS, b) ? b : "overview") : view === "settings" ? (Object.hasOwn(SETTINGS_TABS, a) ? a : "notifications") : "" };
+};
+/** Replaces what is in a box only if it changed, so that a refresh takes nobody's place on the page. */
+function keep(id, key, make) { const e = $(id), k = JSON.stringify(key); if (e.dataset.key === k) return; e.dataset.key = k; e.replaceChildren(...make().filter(Boolean)); }
+const tabs = (names, base, now, count = {}) => { const n = el("nav", null, "tabs"); n.setAttribute("aria-label", "Sections"); n.append(...Object.entries(names).map(([k, t]) => { const a = link(`${base}/${k}`, count[k] ? `${t} (${count[k]})` : t); if (k === now) a.setAttribute("aria-current", "page"); return a; })); return n; };
+function drawFrame() {
+  const s = last, { view, id, tab } = route(), agents = s.agents.filter((a) => a.state !== "pending"), waiting = s.agents.filter((a) => a.state === "pending" || (a.state !== "online" && a.last_seen)).length; // what the overview says needs attention
+  const at = view === "agent" ? id : view === "report" ? report?.agent_id : "", count = (a) => s.issues.filter((x) => x.agent_id === a.id && !x.quiet).length, loud = s.issues.filter((x) => !x.quiet).length;
+  const items = agents.map((a) => [a.id, a.name, count(a), a.state]);
+  keep("links", [items, view, at, waiting, loud, s.admin], () => {
+    const to = (href, text, on, before, after) => { const a = link(href); if (on) a.setAttribute("aria-current", "page"); a.append(...[before, el("span", text, "name"), after].filter(Boolean)); return a; };
+    const who = el("div", s.admin); who.id = "who";
+    return [to("#/", "Overview", view === "home", null, waiting + loud ? el("span", String(waiting + loud), "badge") : null), to("#/alerts", "Alerts", view === "alerts"), el("div", "Agents", "group"),
+      ...items.map(([key, name, n, state]) => to("#/agent/" + key, name, key === at, el("span", null, "dot " + (n || state === "offline" ? "offline" : state === "online" ? "online" : "late")), n ? el("small", plural(n, "issue"), "offline") : state === "online" ? null : el("small", state, "dim"))),
+      ...(items.length ? [] : [el("div", "None yet", "group")]), box("foot", to("#/settings", "Settings", view === "settings"), who)];
+  });
+  const name = s.agents.find((a) => a.id === id)?.name, way = { home: [], alerts: [["", "Alerts"]], settings: [["#/settings", "Settings"], ["", SETTINGS_TABS[tab]]], agent: [["#/agent/" + id, name || "Agent"], ["", AGENT_TABS[tab]]],
+    report: report ? [[report.agent_live ? "#/agent/" + report.agent_id : "", report.agent], ...(report.agent_live && !report.event ? [["#/agent/" + report.agent_id + "/issues", "Issues"]] : []), ["", report.title]] : [["", "Report"]] }[view];
+  keep("path", way, () => !way.length ? [] : [["#/", "Overview"], ...way].flatMap(([href, text], i) => { const e = href ? link(href, text) : el("span", text); if (i === way.length) e.setAttribute("aria-current", "page"); return i ? [el("span", "/"), e] : [e]; }));
+  document.title = [...way.map(([, t]) => t).reverse().slice(0, 2), "Libero"].join(" · ");
+}
+function showTab(view, tab) { for (const e of $("v-" + view).querySelectorAll("[data-tab]")) e.hidden = e.dataset.tab !== tab; }
+$("menu").onclick = () => $("menu").setAttribute("aria-expanded", $("side").classList.toggle("open"));
 async function draw() {
   const { view, id } = route();
   await { home: drawHome, alerts: drawAlerts, settings: drawSettings, agent: () => drawAgent(id), report: () => drawReport(id) }[view]();
+  drawFrame(); for (const w of document.querySelectorAll(".wait")) w.look?.();
 }
+let opened = "";
 async function open() {
-  const { view, id } = route();
+  const { view, id, tab } = route(), page = `${view} ${id}`;
+  $("side").classList.remove("open"); $("menu").setAttribute("aria-expanded", "false");
   for (const v of ["home", "agent", "alerts", "settings", "report"]) $("v-" + v).hidden = v !== view;
-  for (const a of document.querySelectorAll("nav a")) a.toggleAttribute("aria-current", a.hash === (["home", "agent", "report"].includes(view) ? "#/" : "#/" + view));
+  if (tab) showTab(view, tab);
   scrollTo(0, 0); fail("");
   if (!last) return;
-  if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past"]) $(x).replaceChildren(); buildAgent(id); drawPast(id); }
-  if (view === "report") { report = null; for (const x of ["r-head", "r-facts", "r-talk", "r-ask", "r-end"]) $(x).replaceChildren(); $("r-talk").dataset.key = ""; }
-  if (view === "settings") { buildChannelForm(); drawStorage(); }
+  // Going to another tab of the same page keeps what was typed there.
+  if (page !== opened) {
+    if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past", "a-recent"]) $(x).replaceChildren(); $("a-history").dataset.at = ""; buildAgent(id); drawPast(id); }
+    if (view === "report") { report = null; for (const x of ["r-head", "r-facts", "r-talk", "r-ask", "r-end"]) $(x).replaceChildren(); $("r-talk").dataset.key = ""; }
+    if (view === "settings") { editing = null; closeSetup(); drawStorage(); }
+  }
+  opened = page;
   await draw();
 }
 
@@ -340,16 +400,14 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
   if (a && isAws(a)) return drawAws(a);
-  if (!a) { $("a-end")?.remove(); $("a-update").dataset.key = ""; $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to home")); for (const x of ["a-update", "a-now", "a-history", "a-facts", "a-stored", "a-checks", "a-issues", "a-forms", "a-notes", "a-past"]) $(x).replaceChildren(); return; }
+  if (!a) { $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to the overview")); for (const x of ["a-tabs", "a-update", "a-top", "a-now", "a-history", "a-tiles", "a-recent", "a-issues", "a-past", "a-forms", "a-checks", "a-ai", "a-notes", "a-facts", "a-stored", "a-secrets", "a-end"]) { $(x).replaceChildren(); $(x).dataset.key = ""; } return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
+  drawAgentTop(a);
   const facts = box("fields", fact("Last report", a.last_seen ? ago(last.now - a.last_seen) : "never"), fact("Load per CPU", st.load1 == null ? "–" : (st.load1 / (st.cpus || 1)).toFixed(2)),
     fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString()), fact("AI answer time", t.latency == null ? "–" : (t.latency / 1000).toFixed(1) + "s"));
-  const h = el("h1", a.name);
-  $("a-head").replaceChildren(box("row", h, stateOf(a)), el("p", st.hostname ? jobNames(a) : "No report yet", "dim"),
-    muteRow(a),
-    ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []));
   drawUpdate(a);
+  // The charts show memory, disk and load, so this only fills in until there are some.
   $("a-now").replaceChildren(box("card", facts, meter("Memory", st.mem_used, st.mem_total), meter("Disk", st.disk_used, st.disk_total)));
   const booted = st.uptime_s != null && a.last_seen ? a.last_seen - st.uptime_s * 1000 : null, on = a.state === "online";
   const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
@@ -360,15 +418,50 @@ function drawAgent(id) {
     el("h2", "What the agent itself uses"), st.self_up_s == null ? el("p", a.old ? "Update the agent to see this." : "Not reported yet.", "dim") : box("card facts",
       fact("Memory", bytes(st.self_mem)), fact("CPU", st.self_cpu_s == null ? "–" : `${(100 * st.self_cpu_s / Math.max(1, st.self_up_s)).toFixed(2)}% of one CPU`), fact("Program and files", bytes(st.self_disk)),
       fact("Sent to the hub", bytes(st.self_sent)), fact("Received", bytes(st.self_received)), fact("Counted for", span(st.self_up_s))));
-  const issues = last.issues.filter((x) => x.agent_id === id);
-  $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...issues.map((x) => issueCard(x, false))) : el("p", "None.", "dim"));
+}
+/** What every agent's page starts with: its name, the tabs, open issues and a tile for each thing it can do. */
+function drawAgentTop(a) {
+  const { tab } = route(), issues = last.issues.filter((x) => x.agent_id === a.id), base = "#/agent/" + a.id, st = a.status || {};
+  const since = isAws(a) ? (st.account ? `AWS account ${st.account}` : "") : [st.os, a.state === "online" && st.uptime_s != null && `up ${span(st.uptime_s)}`].filter(Boolean).join(", ");
+  $("a-head").replaceChildren(box("row", el("h1", a.name), stateOf(a), el("span", [since, a.last_seen ? `last report ${ago(last.now - a.last_seen)}` : "no report yet"].filter(Boolean).join(", "), "dim small")), muteRow(a), ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []));
+  $("a-tabs").replaceChildren(tabs(AGENT_TABS, base, tab, { issues: issues.length, jobs: a.assignment.jobs.length }));
+  const cards = () => issues.map((x) => issueCard(x, false));
+  $("a-top").replaceChildren(...(issues.length ? [box("stack", ...cards().slice(0, 3)), issues.length > 3 && el("p")].filter(Boolean) : []));
+  if (issues.length > 3) $("a-top").lastChild.append(link(base + "/issues", `All ${issues.length} open issues`));
+  $("a-top").style.marginBottom = issues.length ? "16px" : 0;
+  $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...cards()) : el("p", "None.", "dim"));
+  drawTiles(a, issues, base);
+}
+const TILES = { system: "gauge", logs: "lines", docker: "box", kubernetes: "box", websites: "globe", "aws-live": "bolt", "aws-security": "shield", "aws-costs": "coin", "aws-resources": "box", "aws-ask": "chat" };
+const FITS = { aws: ["aws-live", "aws-security", "aws-costs", "aws-resources", "aws-ask"], windows: ["system", "websites"], k8s: ["kubernetes", "websites"], linux: ["system", "websites", "logs", "docker"] };
+const some = (list, one, all) => (list?.length ? (list.length > 3 ? plural(list.length, one) : list.join(", ")) : all);
+/** What a job does here, in one line. */
+const ABOUT = {
+  system: (o) => `Warns when disk is over ${o.disk_pct}%, memory over ${o.mem_pct}% or load over ${o.load_per_cpu} per CPU.`,
+  logs: (o) => some([...(o.units || []), ...(o.files || [])], "service or file", "Nothing yet"), docker: (o) => some(o.containers, "container", "All containers"), kubernetes: (o) => some(o.namespaces, "namespace", "The whole cluster"),
+  websites: (o) => some((o.urls || []).map((u) => u.replace(/^https?:\/\//, "").replace(/\/$/, "")), "address", "No address yet").replace(/addresss/, "addresses"),
+  "aws-live": () => "Logins, risky changes, GuardDuty findings and crashes, as they happen.", "aws-security": (o) => `Every hour. Access keys count as old after ${o.key_days} days.`,
+  "aws-costs": (o) => `Once a day. ${o.budget_usd ? `The budget is ${usd(o.budget_usd)} a month.` : "No budget set."}`, "aws-resources": () => "Every 6 hours: unused disks and addresses, backups and certificates.", "aws-ask": (o) => `The AI may look things up in AWS. At most ${o.paid_a_day} paid cost lookups a day.`,
+};
+const IDLE = { system: "Memory, disk and load.", logs: "Errors in log files and services.", docker: "Containers that stop or run out of memory.", kubernetes: "Pods and nodes in trouble.", websites: "Sites that are down, and certificates about to end.", "aws-live": "Logins, risky changes and crashes, as they happen.", "aws-security": "Users, keys, open ports and public buckets.", "aws-costs": "Jumps in spending, and your budget.", "aws-resources": "Things you pay for and don't use.", "aws-ask": "Lets the AI look things up in AWS when you ask." };
+function drawTiles(a, issues, base) {
+  const plan = a.assignment, on = Object.fromEntries(plan.jobs.map((j) => [j.job, j.options])), t = a.today, checks = a.status?.checks || [], open = Object.fromEntries(Object.keys(JOBS).map((k) => [k, issues.filter((x) => x.job === k).length]));
+  keep("a-tiles", [a.id, plan, t, checks, open, a.old, a.state === "online"], () => {
+    const tile = (cls, pic, name, state, tone, text, href, go) => box("card tile " + cls, box("top", icon(pic), el("strong", name), el("span", state, "small " + tone)), el("p", text), goto(href, go));
+    const jobs = Object.keys(JOBS).filter((k) => FITS[targetOf(a)].includes(k) || k in on).sort((x, y) => (y in on) - (x in on)).map((k) => k in on
+      ? tile("", TILES[k], JOBS[k], open[k] ? plural(open[k], "issue") : a.state === "online" ? "Fine" : "Unknown", open[k] ? "offline" : a.state === "online" ? "online" : "dim", ABOUT[k](on[k]), base + "/jobs", "Change")
+      : tile("off", TILES[k], JOBS[k], "Off", "dim", IDLE[k], base + "/jobs", "Turn on"));
+    return [el("h2", "What it does"), box("tiles", ...jobs,
+      tile(plan.model ? "" : "off", "chat", "AI", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)} today` : "Off", "dim", plan.model ? `${plan.model}. ${plural(t.calls, "answer")} today.` : "Explains issues and answers your questions.", base + "/ai", plan.model ? "Model, credit and notes" : "Turn on"),
+      !isAws(a) && targetOf(a) === "linux" && tile(checks.length ? "" : "off", "prompt", "Checks", checks.length ? `${checks.length} allowed` : "None allowed", "dim", checks.length ? checks.slice(0, 3).map(checkName).join(", ") + (checks.length > 3 ? ` and ${checks.length - 3} more` : "") : "Read-only looks at the machine, such as its top processes.", base + "/jobs", checks.length ? "Run a check" : "Allow some"))];
+  });
 }
 function muteRow(a) {
   const mute = (minutes) => act(`/api/agents/${a.id}/mute`, { minutes });
   const row = a.state === "pending" ? null : a.muted_until
     ? box("row small", el("span", `Muted until ${date(a.muted_until)}. Alerts stay on this page, and what is still wrong then is sent.`, "late"), button("Unmute", () => mute(0)))
     : box("row small", el("span", "Mute its messages for", "dim"), ...[[60, "1 hour"], [480, "8 hours"], [1440, "1 day"], [10080, "1 week"]].map(([m, t]) => button(t, () => mute(m))));
-  if (row) row.style.margin = "0 0 14px"; return row || "";
+  if (row) row.style.margin = "8px 0 0"; return row || "";
 }
 const targetOf = (a) => (isAws(a) ? "aws" : a.status?.platform === "k8s" ? "k8s" : a.status?.os === "windows" ? "windows" : a.assignment.jobs.some((j) => j.job === "kubernetes") ? "k8s" : "linux");
 /** Drawn only when it changes, so that a refresh does not interrupt someone who is typing in it. */
@@ -379,49 +472,52 @@ function drawUpdate(a) {
 }
 function updateCard(a) {
   const st = a.status, target = targetOf(a);
-  const plain = target === "aws" ? awsLine(...atHome(a)) : TARGETS[target].command(last.agent_url, "").trim();
-  const card = box("card need ask", el("p", `This agent runs ${st.version}. ${last.latest} is out. ${target === "aws" ? "It keeps its identity and jobs." : (target === "k8s" ? "" : "Update it on the machine, or through AWS SSM if it is an EC2 instance. ") + "It keeps its identity."}`),
-    ...(target === "aws" ? [awsRunner(() => plain)] : target === "linux" || target === "windows" ? [runner(target, () => plain)] : [el("pre", plain), copier("Copy command", () => plain)]));
-  card.style.marginBottom = "12px"; return card;
+  const plain = target === "aws" ? awsLine(...atHome(a)) : TARGETS[target].command(last.agent_url, "").trim(), id = a.id, was = st.version;
+  const wait = { text: "Waiting for the agent to report the new version", done: () => { const v = last.agents.find((x) => x.id === id)?.status?.version; return v && v !== was && `Updated to ${v}`; } };
+  const more = el("details"), sum = el("summary", `${last.latest} is out. This agent runs ${st.version}. Show how to update`);
+  more.append(sum, el("p", `It keeps its identity${target === "aws" ? " and jobs" : ""}.`, "dim small"), runner(target, () => plain, wait));
+  const card = box("card need ask", more); card.style.marginBottom = "16px"; return card;
 }
 
 // ---- Commands for a machine: run there, or sent to it by AWS Systems Manager ----
 const quote = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`);
-let via = "direct", instance = "";
+let via = "direct", instance = "", awsVia = "shell", profile = "";
 /** SSM only takes the command and returns, so this waits for it (100 seconds at most) and shows what it said. `cat` keeps the AWS CLI from opening a pager. */
 const sendLine = (id, windows, line) => `(id=$(aws ssm send-command --instance-ids ${id} --document-name ${windows ? "AWS-RunPowerShellScript" : "AWS-RunShellScript"} --parameters ${quote(JSON.stringify({ commands: [line] }))} --query Command.CommandId --output text) && echo "Sent. Waiting for the result..." && { aws ssm wait command-executed --command-id "$id" --instance-id ${id} 2>/dev/null; aws ssm get-command-invocation --command-id "$id" --instance-id ${id} --query '[Status,StandardOutputContent,StandardErrorContent]' --output text | cat; })`;
-/** `command` is asked again whenever something changes, so it follows what is typed in the form. */
-function runner(target, command) {
-  const cmd = el("pre"), note = el("p", "", "dim small"), id = input(instance), where = box("row", el("span", "Instance ID", "small"), id), tabs = {};
-  id.placeholder = "i-0123456789abcdef0"; id.setAttribute("aria-label", "Instance ID");
-  const show = () => {
-    const plain = command(), ssm = via === "ssm", windows = target === "windows"; where.hidden = !ssm;
-    for (const [k, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", k === via);
-    cmd.textContent = !plain ? "Fill in the fields above first." : !ssm ? plain :
-      sendLine(quote(instance || "INSTANCE_ID"), windows, plain.replace("| sudo sh", "| sh"));
-    note.textContent = ssm ? "Run it where the AWS CLI is signed in, such as CloudShell. It waits for the machine and prints the result. The machine must be managed by Systems Manager, which keeps the command in its history." : windows ? "Run it on the machine, in PowerShell as administrator." : "Run it on the machine.";
+/** What the last step says while it waits, and once `done` returns what happened. It looks again on every refresh. */
+function waiter({ text, done }) {
+  const w = el("p", text, "wait small dim");
+  w.look = () => { const over = done(); w.textContent = over || text; w.classList.toggle("done", !!over); };
+  if (last) w.look(); return w;
+}
+/** A command as steps: copy it, paste it somewhere, come back. `command` is asked again whenever something changes, so it follows what is typed in the form. */
+function runner(target, command, wait) {
+  const aws = target === "aws", windows = target === "windows", code = el("code"), line = box("cmd", code), where = el("div"), id = input(instance), name = input(profile);
+  id.placeholder = "i-0123456789abcdef0"; id.setAttribute("aria-label", "Instance ID"); name.placeholder = "optional"; name.setAttribute("aria-label", "AWS CLI profile");
+  const other = aws ? box("row", el("span", "Profile", "small"), name) : box("row", el("span", "Instance ID", "small"), id);
+  const text = () => {
+    const plain = command(); if (!plain) return "";
+    if (aws) return plain + (awsVia === "cli" && profile ? ` --profile ${quote(profile)}` : "");
+    return via === "ssm" ? sendLine(quote(instance || "INSTANCE_ID"), windows, plain.replace("| sudo sh", "| sh")) : plain;
   };
-  for (const [k, t] of [["direct", "On the machine"], ["ssm", "Through AWS SSM"]]) tabs[k] = button(t, () => { via = k; show(); });
-  id.oninput = () => { instance = id.value.trim(); show(); };
-  const all = box("runner", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
+  const swap = (label, go) => button(label, () => { go(); show(); }, "text");
+  const show = () => {
+    const now = text(); code.textContent = now || "Fill in the fields above first."; copy.disabled = !now;
+    if (aws) { const cli = awsVia === "cli"; other.hidden = !cli;
+      where.replaceChildren(el("p", cli ? "In a terminal on Linux, macOS or WSL, where the AWS CLI is signed in as an administrator." : "In AWS CloudShell, as an administrator.", "small"), box("row", !cli && shell, swap(cli ? "Use AWS CloudShell instead" : "Use the AWS CLI instead", () => { awsVia = cli ? "shell" : "cli"; })));
+    } else if (target === "k8s") { other.hidden = true; where.replaceChildren(el("p", "In a terminal where kubectl works. It shows the cluster's name and asks before it does anything.", "small")); } else { const ssm = via === "ssm"; other.hidden = !ssm;
+      where.replaceChildren(el("p", ssm ? "Where the AWS CLI is signed in, such as CloudShell. The machine must be managed by Systems Manager, which keeps the command in its history." : windows ? "On the machine, in PowerShell as administrator." : "On the machine, in a terminal. It needs sudo.", "small"), swap(ssm ? "Run it on the machine instead" : "It is an EC2 instance: send it through AWS SSM", () => { via = ssm ? "direct" : "ssm"; }));
+    }
+  };
+  const shell = goto("https://console.aws.amazon.com/cloudshell/home", "Open CloudShell"); shell.target = "_blank"; shell.rel = "noopener";
+  const copy = button("Copy", async () => { show(); await navigator.clipboard.writeText(text()); copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 2000); }, "primary"); line.append(copy);
+  const more = button("Show all of it", () => { const all = line.classList.toggle("all"); more.textContent = all ? "Show less" : "Show all of it"; }, "text");
+  id.oninput = () => { instance = id.value.trim(); show(); }; name.oninput = () => { profile = name.value.trim(); show(); };
+  const list = el("ol", null, "todo"); list.append(step(el("strong", "Copy the command"), other, line, more), step(el("strong", "Run it"), where), step(el("strong", "Come back"), waiter(wait)));
+  list.refresh = show; show(); return list;
 }
 /** The region comes from the agent's own report, so only something that looks like one gets into a command. */
 const atHome = (a) => (/^[a-z]{2}(-[a-z]+)+-\d$/.test(a.status?.region || "") ? ["--region", a.status.region] : []);
-let awsVia = "shell", profile = "";
-/** The same line works in both places. On a computer it may need to say which profile of the AWS CLI to use. */
-function awsRunner(command) {
-  const cmd = el("pre"), note = el("p", "", "dim small"), name = input(profile), where = box("row", el("span", "Profile", "small"), name), tabs = {};
-  name.placeholder = "optional"; name.setAttribute("aria-label", "AWS CLI profile");
-  const show = () => {
-    const cli = awsVia === "cli"; where.hidden = !cli;
-    for (const [k, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", k === awsVia);
-    cmd.textContent = command() + (cli && profile ? ` --profile ${quote(profile)}` : "");
-    note.textContent = cli ? "Run it in a terminal on Linux, macOS or WSL, where the AWS CLI is signed in as an administrator." : "Open AWS CloudShell as an administrator and paste it there.";
-  };
-  for (const [k, t] of [["shell", "AWS CloudShell"], ["cli", "AWS CLI"]]) tabs[k] = button(t, () => { awsVia = k; show(); });
-  name.oninput = () => { profile = name.value.trim(); show(); };
-  const all = box("runner", box("row", ...Object.values(tabs)), where, cmd, note, copier("Copy command", () => { show(); return cmd.textContent; })); all.refresh = show; show(); return all;
-}
 /** What each job may touch, and the line that allows it on the machine. */
 const allowLine = (target, args) => target === "windows" ? `& ([scriptblock]::Create((irm ${RAW}allow.ps1))) ${args.join(" ")}` : `curl -fsSL ${RAW}allow.sh | sudo sh -s -- ${args.map(quote).join(" ")}`;
 const NEEDS = {
@@ -441,13 +537,11 @@ const NEEDS = {
 function drawAws(a) {
   const st = a.status || {}, t = a.today, plan = a.assignment, c = a.facts?.cost, fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const next = a.last_seen && st.every_s ? a.last_seen + st.every_s * 1000 - last.now : null, id = a.id;
-  $("a-head").replaceChildren(box("row", el("h1", a.name), stateOf(a)), el("p", jobNames(a), "dim"), muteRow(a), ...(refused(a) ? [el("p", "The agent says: " + st.job, "late")] : []));
+  drawAgentTop(a);
   drawUpdate(a);
   $("a-now").replaceChildren(box("card", box("fields", fact("Last run", a.last_seen ? ago(last.now - a.last_seen) : "not yet"), fact("Next run", next == null ? "–" : next > 0 ? `in about ${plural(Math.ceil(next / 60000), "minute")}` : "any moment"), fact("AWS account", st.account || "–"),
       fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString())),
       box("row", button("Do a full run next time", () => act(`/api/agents/${id}/run`, {})), el("span", "It sleeps between runs, so changes also wait for the next one. Live alerts don't.", "dim small"))));
-  const issues = last.issues.filter((x) => x.agent_id === id);
-  $("a-issues").replaceChildren(el("h2", "Open issues"), issues.length ? box("stack", ...issues.map((x) => issueCard(x, false))) : el("p", "None.", "dim"));
   const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
   const ran = (job) => (a.runs?.[job] ? ago(last.now - a.runs[job]) : "not yet");
   $("a-facts").replaceChildren(el("h2", "Agent"), box("card facts", fact("Birthday", `${date(a.created_at)} (${span((last.now - a.created_at) / 1000)} old)`), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"), fact("Home region", st.region || "–"), fact("Regions checked", st.regions ?? "–"),
@@ -471,8 +565,6 @@ function drawAws(a) {
 }
 
 // ---- History: one small chart for each measure, never two scales in one ----
-const SVG = "http://www.w3.org/2000/svg";
-const shape = (tag, attrs) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
 function plot(title, key, rows, step, from, to, unit) {
   const seen = rows.filter((r) => r[key] != null), show = (v) => (unit === "%" ? Math.round(v) + "%" : v.toFixed(2));
   if (!seen.length) return "";
@@ -522,9 +614,9 @@ function drawChecks(id, past) {
     }
   };
   list.hidden = !past.checks.length; list.style.marginTop = "10px";
-  const how = a.old ? "Update the agent first." : a.status?.platform === "k8s" || a.status?.os === "windows" ? "Not available here yet." : "This machine allows none. This command allows disk use, top processes and open ports. For a service's status and logs, add: service logs --unit nginx";
+  const how = a.old ? "Update the agent first. The Overview tab shows how." : a.status?.platform === "k8s" || a.status?.os === "windows" ? "Not available here yet." : "This machine allows none. This command allows disk use, top processes and open ports. For a service's status and logs, add: service logs --unit nginx";
   const canAllow = !offered.length && !a.old && targetOf(a) === "linux";
-  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : box("", el("p", how, "dim"), canAllow && runner("linux", () => allowLine("linux", ["checks", "disk", "processes", "ports"]))), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
+  $("a-checks").replaceChildren(el("h2", "Checks"), offered.length ? box("row", ...offered.map((c) => button(checkName(c), () => run(c)))) : box("", el("p", how, "dim"), canAllow && runner("linux", () => allowLine("linux", ["checks", "disk", "processes", "ports"]), { text: "Waiting for the machine to allow it", done: () => last.agents.find((x) => x.id === id)?.status?.checks?.length && "Allowed. Reload the page to see the checks." })), offered.length ? el("p", "They only read. The last 10 are kept.", "dim small") : "", list);
 }
 const STORED = { history: ["Memory, disk and load history", "The charts start again from now."], checks: ["Check answers", "The answers to all checks of this agent are deleted."],
   alerts: ["Alerts, past issues and their threads", "Issues that are open now stay with their threads, and so do messages that still have to be sent."], usage: ["AI call records", "Records before today are deleted. Today's stay, because they count towards the daily credit."] };
@@ -555,6 +647,8 @@ async function drawPast(id) {
   const alerts = last.alerts.filter((a) => a.agent_id === id).slice(0, 20);
   $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", box("grow", link("#/report/" + x.id, x.title)), x.outcome && el("span", x.outcome, "tag"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
     el("h2", "Recent alerts"), alerts.length ? box("card list", ...alerts.map(alertRow)) : el("p", "None.", "dim"));
+  $("a-recent").replaceChildren(...(alerts.length ? [el("h2", "Recent alerts"), box("card list", ...alerts.slice(0, 5).map(alertRow))] : []));
+  if (!isAws(last.agents.find((a) => a.id === id))) $("a-now").hidden = past.metrics.length > 0; else $("a-now").hidden = false;
 }
 // ---- Memory: what people know about a machine. The AI may offer a note, but only a person saves one. ----
 function noteForm(agent, text, key, done) {
@@ -567,7 +661,7 @@ function drawNotes(id, notes) {
   const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-notes").replaceChildren();
   const list = notes.map((n) => box("", box("row", el("span", n.text, "grow"), n.quiet && el("span", "no messages: " + n.quiet, "tag"), el("span", `${n.actor}, ${date(n.at)}`, "when"), button("Delete", async () => { await act(`/api/notes/${n.id}/delete`, {}); drawPast(id); }, "danger"))));
   const card = box("card", noteForm(id, "", "docker:shop-old-*", () => drawPast(id))); card.style.marginTop = "10px"; card.firstChild.classList.add("stack");
-  $("a-notes").replaceChildren(el("h2", "Memory"), el("p", "What you know about this machine. The AI uses it, together with past reports and how they ended.", "dim"), list.length ? box("card list", ...list) : "", card);
+  $("a-notes").replaceChildren(el("h2", "Notes"), el("p", "What you know about this machine. The AI uses it, together with past reports and how they ended.", "dim"), list.length ? box("card list", ...list) : "", card);
 }
 
 // ---- One report: its evidence, what was said about it, and how it ended ----
@@ -578,7 +672,7 @@ async function drawReport(id) {
   if (route().view !== "report" || route().id !== id) return;
   const first = !report; report = r; $("r-title").hidden = false;
   const state = r.outcome || (r.event ? "" : r.resolved_at ? "over" : r.dismissed_at ? "dismissed" : "open");
-  $("r-head").replaceChildren(box("row dim", r.agent_live ? link("#/agent/" + r.agent_id, r.agent) : el("span", r.agent)), el("h1", r.title),
+  $("r-head").replaceChildren(el("h1", r.title),
     box("row", state && el("span", state, "tag"), r.quiet && el("span", "no messages", "tag"), el("span", `${r.event ? "" : "First seen "}${date(r.opened_at)}${r.count > 1 ? `, ${r.count} times, last ${date(r.last_at)}` : ""}${r.resolved_at && !r.event ? `, over ${date(r.resolved_at)}` : ""}`, "dim small grow"),
       copier("Copy for AI", () => report.text), state === "open" && button("Dismiss", async () => { await act(`/api/issues/${r.id}/dismiss`, {}); })),
     r.outcome_note ? el("p", r.outcome_note) : "");
@@ -643,8 +737,7 @@ function buildReportForms(id) {
 
 function buildAgent(id) {
   const a = last.agents.find((x) => x.id === id);
-  $("a-end")?.remove();
-  if (!a || a.state === "pending") { $("a-forms").replaceChildren(); return; }
+  if (!a || a.state === "pending") { for (const x of ["a-forms", "a-ai", "a-secrets", "a-end"]) $(x).replaceChildren(); return; }
   const plan = a.assignment;
   const area = (value) => { const t = el("textarea"); t.value = (value || []).join("\n"); t.spellcheck = false; return t; };
   const lines = (t) => t.value.split("\n").map((x) => x.trim()).filter(Boolean);
@@ -668,7 +761,7 @@ function buildAgent(id) {
   const collect = { system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
     logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }), websites: () => ({ urls: lines(f.urls), cert_days: f.cert.valueAsNumber }),
     "aws-security": () => ({ key_days: f.keyDays.valueAsNumber }), "aws-costs": () => ({ budget_usd: f.budget.valueAsNumber, jump_pct: f.jumpPct.valueAsNumber, jump_usd: f.jumpUsd.valueAsNumber }), "aws-ask": () => ({ paid_a_day: f.paid.valueAsNumber }), "aws-resources": () => ({ cert_days: f.awsCert.valueAsNumber }), "aws-live": () => ({ regions: lines(f.regions), show_normal: f.normal.checked ? 1 : 0 }) };
-  const target = targetOf(a), allows = a.status?.allows, fits = { aws: ["aws-live", "aws-security", "aws-costs", "aws-resources", "aws-ask"], windows: ["system", "websites"], k8s: ["kubernetes", "websites"], linux: ["system", "websites", "logs", "docker"] }[target];
+  const target = targetOf(a), allows = a.status?.allows, fits = FITS[target];
   const host = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
   const allowArgs = { logs: () => { const args = [...lines(f.units).flatMap((u) => ["--unit", u]), ...lines(f.files).flatMap((p) => ["--file", p])]; return args.length ? ["logs", ...args] : null; },
     websites: () => ["websites", ...[...new Set(lines(f.urls).map(host).filter(Boolean))].flatMap((h) => ["--site", h])] };
@@ -680,13 +773,17 @@ function buildAgent(id) {
     const how = box("how"), missing = allows && !allows.includes(k), info = button("?", () => { how.hidden = !how.hidden; info.setAttribute("aria-expanded", !how.hidden); if (how.run) how.run.refresh?.(); }, "info");
     info.setAttribute("aria-label", `What ${text} needs`); info.title = "What this job needs, and how to allow it"; info.setAttribute("aria-expanded", "false"); how.hidden = true;
     how.append(el("p", NEEDS[k]));
-    if (target === "aws") { how.run = awsRunner(() => lineFor(k)); how.append(how.run); }
-    else if (k !== "kubernetes" && target !== "k8s") { how.run = runner(target, () => lineFor(k)); how.append(how.run); more.addEventListener("input", () => how.run.refresh()); if (a.old) how.append(el("p", "Update the agent first, because this one doesn't know the command yet.", "late small")); }
+    const allowed = { text: target === "aws" ? "Waiting for the agent to say that it is allowed, at its next run" : "Tick the job and save. If the machine refuses it, this page says so at the top.",
+      done: () => { const now = last.agents.find((x) => x.id === id)?.status; return now?.allows?.includes(k) && (ticks[k]?.checked ? "Allowed" : "Allowed. Now tick the job and save."); } };
+    if (target === "aws") { how.run = runner(target, () => lineFor(k), allowed); how.append(how.run); }
+    else if (k !== "kubernetes" && target !== "k8s") { how.run = runner(target, () => lineFor(k), allowed); how.append(how.run); more.addEventListener("input", () => how.run.refresh()); if (a.old) how.append(el("p", "Update the agent first, because this one doesn't know the command yet.", "late small")); }
     return box("job", box("row", l, info, missing && el("span", target === "aws" ? "not allowed in this account yet" : "not allowed on this machine yet", "tag late")), more, how);
   }));
-  const save = button("Save", async () => {
-    if (await act(`/api/agents/${id}/assignment`, { jobs: Object.keys(JOBS).filter((k) => ticks[k]?.checked).map((k) => ({ job: k, options: collect[k]() })), model: model.value || null, daily_budget_usd: budget.valueAsNumber })) { save.textContent = "Saved"; setTimeout(() => { save.textContent = "Save"; }, 2000); }
-  }, "primary");
+  // Both forms save the whole plan, so each takes the other's part from what is saved now.
+  const now = () => last.agents.find((x) => x.id === id).assignment;
+  const saver = (body) => { const b = button("Save", async () => { if (await act(`/api/agents/${id}/assignment`, { ...now(), ...body() })) { b.textContent = "Saved"; setTimeout(() => { b.textContent = "Save"; }, 2000); } }, "primary"); return b; };
+  const save = saver(() => ({ jobs: Object.keys(JOBS).filter((k) => ticks[k]?.checked).map((k) => ({ job: k, options: collect[k]() })) }));
+  const saveAi = saver(() => ({ model: model.value || null, daily_budget_usd: budget.valueAsNumber }));
 
   const names = box("row dim", ...(a.secrets.length ? a.secrets.flatMap((n) => [el("code", n), button("Delete", async () => { await act(`/api/agents/${id}/secret-delete`, { name: n }); buildAgent(id); }, "danger")]) : [el("span", "None yet.")]));
   const sName = input(""), sValue = input("", "password"); sName.placeholder = "SLACK_TOKEN";
@@ -700,13 +797,27 @@ function buildAgent(id) {
   const remove = button("Delete agent…", () => danger({ title: `Delete ${a.name}?`, word: a.name, action: "Delete agent",
     points: ["It is disconnected at once and can't come back.", "Its jobs, settings, history and secrets are deleted.", ...(isAws(a) ? ["Nobody will be told if this account has a problem.", `The function stays in AWS until you remove it. In CloudShell, or with the AWS CLI: ${awsLine("--remove", ...atHome(a))}`] : ["Nobody will be told if this machine has a problem.", "The program stays on the machine until you uninstall it there. To add the machine again, uninstall it first, then use a new code."])],
     run: async () => { if (await act(`/api/agents/${id}/revoke`, {})) location.hash = "#/"; } }), "danger");
-  const end = box("row", remove); end.style.marginTop = "40px";
-  $("a-past").after(end); end.id = "a-end";
-  $("a-forms").replaceChildren(el("h2", "Jobs"), box("card", el("p", `Tick all that this agent should do. The ${isAws(a) ? "agent's IAM role" : "machine's own policy"} has the last word. Press ? to see what a job needs.`, "dim"), jobs, box("fields", field("AI model", model), field("Daily AI credit, USD", budget)), save),
-    ...(isAws(a) ? [] : [el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret)]));
+  $("a-end").replaceChildren(el("h2", "Delete"), box("card", box("row", el("span", "Cuts it off and deletes what the hub knows about it.", "dim grow"), remove)));
+  $("a-forms").replaceChildren(el("h2", "Jobs"), box("card", el("p", `Tick all that this agent should do. The ${isAws(a) ? "agent's IAM role" : "machine's own policy"} has the last word. Press ? to see what a job needs.`, "dim"), jobs, save));
+  $("a-ai").replaceChildren(el("h2", "AI"), box("card", el("p", "It explains issues and answers your questions. It stops when the credit for the day is used up.", "dim"), box("fields", field("Model", model), field("Daily credit, USD", budget)), saveAi));
+  $("a-secrets").replaceChildren(...(isAws(a) ? [] : [el("h2", "Secrets"), box("card", el("p", "Encrypted in this browser so that only this agent can open them. The hub can't read them.", "dim"), names, box("fields", field("Name", sName), field("Value", sValue)), addSecret)]));
 }
 
 // ---- Settings ----
+const duration = (m) => (m % 60 ? plural(m, "minute") : plural(m / 60, "hour"));
+/** One way to get alerts, as set up now. */
+function method(c, later) {
+  const s = last, who = c.agents.length ? c.agents.map((id) => s.agents.find((a) => a.id === id)?.name || "a removed agent").join(", ") : "all agents", card = box("card method");
+  const sent = later ? c.kinds.filter((k) => k === "issue" || k === "offline") : c.kinds, what = !later && c.kinds.length === Object.keys(KINDS).length ? "Everything" : sent.map((k) => KINDS[k]).join(", ") || "Nothing";
+  const change = button("Change", () => {
+    editing = c.id; const f = filters(c.kinds, c.agents, c.wait); let sure = false;
+    const remove = button("Remove", () => { if (!sure) { sure = true; remove.textContent = "Confirm remove"; return; } editing = null; act(`/api/channels/${c.id}/delete`, {}); }, "danger");
+    card.append(f.node, el("p", ""), box("row", button("Save", async () => { const body = f.read(); editing = null; await act(`/api/channels/${c.id}/filter`, body); }, "primary"), button("Cancel", () => { editing = null; drawSettings(); }), remove)); change.hidden = true;
+  });
+  card.append(box("top", icon(TYPES[c.type].icon), box("what", el("strong", TYPES[c.type].label), el("div", `${c.hint}. ${what}, from ${who}`, "dim small"),
+    c.last_error ? el("div", "Last try failed. " + c.last_error, "offline small") : el("div", c.last_ok_at ? "Last sent " + ago(s.now - c.last_ok_at) : "Nothing sent yet", "dim small")), button("Test", () => act(`/api/channels/${c.id}/test`, {})), change));
+  return card;
+}
 /** The bot can say who wrote to it, so nobody has to look for numbers. */
 function telegramHelp(inputs) {
   const list = el("ol"), found = el("div", null, "stack");
@@ -724,7 +835,6 @@ const slackManifest = () => ({
   oauth_config: { scopes: { bot: ["app_mentions:read", "channels:history", "chat:write", "groups:history", "reactions:write"] } },
   settings: { event_subscriptions: { request_url: `${last.agent_url}/agent/slack`, bot_events: ["app_mention", "message.channels", "message.groups"] }, org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false },
 });
-const out = (href, text) => { const a = link(href, text); a.target = "_blank"; a.rel = "noopener"; return a; }, step = (...parts) => { const li = el("li"); li.append(...parts); return li; };
 function slackHelp() {
   const list = el("ol");
   list.append(step(out(`https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest()))}`, "Create the app"), ". Its settings are filled in. Pick your workspace, then Create."),
@@ -733,34 +843,34 @@ function slackHelp() {
   return box("", list, box("row", copier("Copy the manifest", () => JSON.stringify(slackManifest(), null, 2)), out("https://github.com/maimon33/libero/blob/main/docs/slack.md", "The whole guide")));
 }
 const TYPES = {
-  slackapp: { label: "Slack app, with replies", help: "People can answer an alert in its thread and ask the AI there.", more: slackHelp, fields: { token: ["Bot token, starts with xoxb-", "password"], secret: ["Signing secret", "password"], channel: ["Channel ID, starts with C", "text"], users: ["Member IDs, start with U", "text"] } },
-  slack: { label: "Slack webhook, one way", help: "In Slack, create an app with an incoming webhook for the channel, then paste its address.", fields: { url: ["Webhook address", "password"] } },
-  telegram: { label: "Telegram", help: "Alerts from your own bot. If you list people, they can answer an alert and ask the AI there.", more: telegramHelp, fields: { token: ["Bot token", "password"], chat: ["Chat number", "text"], users: ["Numbers of who may answer, or empty", "text"] } },
-  email: { label: "Email", help: "Uses Cloudflare Email Service. There, add the sender's domain and verify the receiving address. That is free.", fields: { from: ["From, on your domain", "text"], to: ["To", "text"] } },
-  webhook: { label: "Webhook", help: "Sends JSON by POST, signed with HMAC-SHA256.", fields: { url: ["Address, https only", "text"] } },
+  slackapp: { icon: "chat", short: "Alerts you can answer in their threads", label: "Slack app", help: "People can answer an alert in its thread and ask the AI there.", more: slackHelp, fields: { token: ["Bot token, starts with xoxb-", "password"], secret: ["Signing secret", "password"], channel: ["Channel ID, starts with C", "text"], users: ["Member IDs, start with U", "text"] } },
+  slack: { icon: "chat", short: "One way, one channel", label: "Slack webhook", help: "In Slack, create an app with an incoming webhook for the channel, then paste its address.", fields: { url: ["Webhook address", "password"] } },
+  telegram: { icon: "send", short: "Alerts you can answer in a chat", label: "Telegram", help: "Alerts from your own bot. If you list people, they can answer an alert and ask the AI there.", more: telegramHelp, fields: { token: ["Bot token", "password"], chat: ["Chat number", "text"], users: ["Numbers of who may answer, or empty", "text"] } },
+  email: { icon: "mail", short: "One way, through Cloudflare", label: "Email", help: "Uses Cloudflare Email Service. There, add the sender's domain and verify the receiving address. That is free.", fields: { from: ["From, on your domain", "text"], to: ["To", "text"] } },
+  webhook: { icon: "code", short: "Signed JSON to your own address", label: "Webhook", help: "Sends JSON by POST, signed with HMAC-SHA256.", fields: { url: ["Address, https only", "text"] } },
 };
-/** The two filters every channel has. No agent ticked means all of them, also later ones. */
-function filters(kinds, agents) {
+const WAITS = [[0, "At once"], [5, "After 5 minutes"], [15, "After 15 minutes"], [30, "After 30 minutes"], [60, "After 1 hour"], [240, "After 4 hours"]];
+/** When a method hears, and the two filters. No agent ticked means all of them, also later ones. */
+function filters(kinds, agents, wait) {
+  const when = pick(WAITS.some(([n]) => n === wait) ? WAITS : [...WAITS, [wait, `After ${plural(wait, "minute")}`]], wait);
   const tick = (value, text, on) => { const l = el("label", null, "check"), c = el("input"); c.type = "checkbox"; c.value = value; c.checked = on; l.append(c, text); return l; };
   const k = box("row", ...Object.entries(KINDS).map(([v, t]) => tick(v, t, kinds.includes(v))));
   const g = box("row", ...last.agents.map((a) => tick(a.id, a.name, agents.includes(a.id))));
   const read = (b) => [...b.querySelectorAll("input:checked")].map((c) => c.value);
-  return { node: box("", el("h3", "Send"), k, last.agents.length ? el("h3", "Only from these agents (none ticked: all)") : "", g), read: () => ({ kinds: read(k), agents: read(g) }) };
+  return { node: box("", box("fields", field("When", when)), el("p", "Later steps only hear about new issues and agents that went silent, if nobody reacted.", "dim small"), el("h3", "Send"), k, last.agents.length ? el("h3", "Only from these agents (none ticked: all)") : "", g), read: () => ({ kinds: read(k), agents: read(g), wait: Number(when.value) }) };
 }
-function buildChannelForm() {
-  const type = pick(Object.entries(TYPES).map(([k, t]) => [k, t.label]), "slackapp"), help = el("div", null, "dim"), extra = box("fields"), result = el("div");
-  let inputs = {};
-  type.onchange = () => { const t = TYPES[type.value]; help.replaceChildren(el("p", t.help), ...(t.more ? [t.more(() => inputs)] : [])); inputs = Object.fromEntries(Object.entries(t.fields).map(([k, [, kind]]) => [k, input("", kind)])); extra.replaceChildren(...Object.entries(t.fields).map(([k, [label]]) => field(label, inputs[k]))); };
-  type.onchange();
-  const f = filters(Object.keys(KINDS), []);
+/** The form for one more method. It is closed until someone picks what to set up. */
+function closeSetup() { $("ch-add").hidden = true; $("ch-add").replaceChildren(); }
+function openSetup(type) {
+  const t = TYPES[type], inputs = Object.fromEntries(Object.entries(t.fields).map(([k, [, kind]]) => [k, input("", kind)])), f = filters(Object.keys(KINDS), [], last.channels.length ? 15 : 0);
   const add = button("Add and send a test", async () => {
-    const r = await act("/api/channels", { type: type.value, ...Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])), ...f.read() });
+    const r = await act("/api/channels", { type, ...Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])), ...f.read() });
     if (!r) return;
-    buildChannelForm();
-    if (r.secret) $("ch-add").append(box("", el("h3", "Signing secret, shown only now"), el("pre", r.secret), copier("Copy secret", () => r.secret)));
+    if (r.secret) $("ch-add").replaceChildren(el("h3", "Signing secret, shown only now"), el("pre", r.secret), box("row", copier("Copy secret", () => r.secret), button("Done", closeSetup))); else closeSetup();
     await act(`/api/channels/${r.id}/test`, {});
   }, "primary");
-  $("ch-add").replaceChildren(el("h3", "Add a channel"), box("fields", field("Type", type)), help, extra, f.node, el("p", "", "small"), add, result);
+  $("ch-add").replaceChildren(el("h3", `Set up: ${t.label}`), box("dim", el("p", t.help), t.more && t.more(() => inputs)), box("fields", ...Object.entries(t.fields).map(([k, [label]]) => field(label, inputs[k]))), f.node, el("p", "", "small"), box("row", add, button("Cancel", closeSetup)));
+  $("ch-add").style.marginTop = "14px"; $("ch-add").hidden = false; $("ch-add").scrollIntoView({ block: "nearest" }); Object.values(inputs)[0].focus({ preventScroll: true });
 }
 async function drawStorage() {
   let s; try { s = await call("/api/storage"); } catch { return; }
@@ -770,22 +880,16 @@ async function drawStorage() {
 }
 let editing = null;
 function drawSettings() {
-  const s = last;
-  if (editing === null) $("channels").replaceChildren(...s.channels.map((c) => {
-    const who = c.agents.length ? c.agents.map((id) => s.agents.find((a) => a.id === id)?.name || "a removed agent").join(", ") : "all agents";
-    const card = box("card");
-    const edit = button("Change", () => {
-      editing = c.id; const f = filters(c.kinds, c.agents);
-      card.append(f.node, el("p", ""), box("row", button("Save", async () => { const body = f.read(); editing = null; await act(`/api/channels/${c.id}/filter`, body); }, "primary"), button("Cancel", () => { editing = null; drawSettings(); }))); edit.hidden = true;
-    });
-    let sure = false;
-    const remove = button("Remove", () => { if (!sure) { sure = true; remove.textContent = "Confirm remove"; return; } editing = null; act(`/api/channels/${c.id}/delete`, {}); }, "danger");
-    card.append(box("row", box("grow", el("strong", TYPES[c.type].label), el("span", "  " + c.hint, "dim")), button("Send a test", () => act(`/api/channels/${c.id}/test`, {})), edit, remove),
-      el("p", `${c.kinds.length === Object.keys(KINDS).length ? "Everything" : c.kinds.map((k) => KINDS[k]).join(", ") || "Nothing"}, from ${who}`, "dim small"),
-      c.last_error ? el("p", "Last try failed. " + c.last_error, "offline small") : el("p", c.last_ok_at ? "Last sent " + ago(s.now - c.last_ok_at) : "Nothing sent yet", "dim small"));
-    return card;
-  }));
-  $("channels").style.marginBottom = s.channels.length ? "10px" : 0;
+  const s = last, { tab } = route();
+  $("s-tabs").replaceChildren(tabs(SETTINGS_TABS, "#/settings", tab));
+  $("s-note").textContent = !s.channels.length ? "Alerts are only on the Alerts page for now. Set up a way to get them somewhere else too." : new Set(s.channels.map((c) => c.wait)).size > 1 ? "The next step starts if nobody answered, dismissed or closed it, or at once if a step can't be reached." : "To have a second step for when nobody reacts, press Change and pick a later time.";
+  if (editing === null) {
+    const waits = [...new Set(s.channels.map((c) => c.wait))].sort((x, y) => x - y);
+    $("channels").replaceChildren(...waits.map((w, i) => step(el("div", i ? `After ${duration(w - waits[0])}` : "At once", "when"), el("i"), box("stack", ...s.channels.filter((c) => c.wait === w).map((c) => method(c, i > 0))))));
+  }
+  const has = new Set(s.channels.map((c) => c.type)), kinds = Object.keys(TYPES).sort((x, y) => has.has(x) - has.has(y));
+  $("s-more").textContent = has.size ? "Add another" : "Set up";
+  keep("s-types", kinds.map((k) => [k, has.has(k)]), () => kinds.map((k) => { const b = button("", () => openSetup(k), "setup"), text = el("span"); text.append(el("strong", TYPES[k].label), el("br"), el("small", has.has(k) ? "Set up already. You can add one more" : TYPES[k].short, "dim")); b.append(icon(TYPES[k].icon), text, el("small", has.has(k) ? "Add" : "Set up")); return b; }));
   $("events").replaceChildren(...(s.events.length ? s.events.map((e) => {
     const verb = ACTIONS[e.action] || e.action;
     return box("", box("row", el("span", e.actor === e.agent_name ? `${e.actor} ${verb}` : `${e.actor} ${verb} ${e.agent_name}`, "grow"), el("span", new Date(e.at).toLocaleString(), "when")));
@@ -809,10 +913,10 @@ $("add").onsubmit = async (ev) => {
   ev.preventDefault();
   const name = $("name").value, r = await act("/api/enrollments", { name });
   if (!r) return;
-  const target = pick([["", "Specify target…"], ...Object.entries(TARGETS).map(([k, t]) => [k, t.label])], ""), cmd = el("pre"), note = el("p", "", "dim");
+  const target = pick([["", "Specify target…"], ...Object.entries(TARGETS).map(([k, t]) => [k, t.label])], "");
   const helper = box(""); helper.hidden = true;
-  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (!t) return; cmd.textContent = t.command(last.agent_url, r.code); note.textContent = t.note;
-    helper.replaceChildren(...(target.value === "aws" ? [note, awsRunner(() => t.command(last.agent_url, r.code))] : [cmd, note, copier("Copy command", () => cmd.textContent)])); };
+  target.onchange = () => { const t = TARGETS[target.value]; helper.hidden = !t; if (!t) return;
+    helper.replaceChildren(el("p", t.note, "dim"), runner(target.value, () => t.command(last.agent_url, r.code), { text: "Waiting for the agent to register. Then you compare its fingerprint here.", done: () => false })); };
   const picker = field("Get a command that installs the agent", target); picker.style.cssText = "max-width: 320px; margin: 16px 0 10px";
   const intro = el("p", `Code for ${name}. It works once, until ${new Date(r.expires_at).toLocaleTimeString()}, and won't be shown again. This closes when the agent registers.`);
   intro.className = "grow";
@@ -821,7 +925,7 @@ $("add").onsubmit = async (ev) => {
   adding = true; waitingFor = { name, since: r.expires_at - 15 * 60_000 }; drawAdd();
 };
 
-addEventListener("hashchange", () => { editing = null; open(); });
+addEventListener("hashchange", open);
 refresh().then(open);
 setInterval(() => { if (!document.hidden) refresh(); }, 10_000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

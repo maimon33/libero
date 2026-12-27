@@ -3,8 +3,8 @@
 With your own Slack app, Libero posts its alerts in a channel and you answer in their threads: ask the AI, run a
 read-only check, mute an agent, or say how it ended. It takes about ten minutes to set up.
 
-You only want to read alerts? Then an incoming webhook is enough: choose **Slack webhook, one way** in the hub's
-**Settings**, and skip this page.
+You only want to read alerts? Then an incoming webhook is enough: press **Slack webhook** in the hub's **Settings**, and
+skip this page.
 
 ## Before you start
 
@@ -15,7 +15,7 @@ You only want to read alerts? Then an incoming webhook is enough: choose **Slack
 
 ## 1. Create the app
 
-In the hub, open **Settings**, choose the type **Slack app, with replies**, and click **Create the app**. Slack opens with
+In the hub, open **Settings**, press **Slack app**, and click **Create the app**. Slack opens with
 everything filled in, your hub's address too. Pick your workspace and click **Create**.
 
 To do it by hand, open [api.slack.com/apps](https://api.slack.com/apps?new_app=1), choose to create an app from a
@@ -72,8 +72,8 @@ Paste them only into the hub's page. Whoever has the bot token can post as the b
 
 ## 5. Connect it to the hub
 
-In **Settings**, fill in the four fields. For several people, put a comma between their member IDs. Choose which alerts
-and agents this channel is for, then click **Add and send a test**. The test message should be in the channel.
+In **Settings**, fill in the four fields. For several people, put a comma between their member IDs. Choose when
+it hears about alerts, and which ones, then click **Add and send a test**. The test message should be in the channel.
 
 If you had a Slack webhook for the same channel, remove it, or each alert comes twice.
 
@@ -131,7 +131,7 @@ uninstall the app in Slack.
 | Alerts come, but replies do nothing | **Event Subscriptions** must be on and verified, with the three bot events above. After a change there, install the app again. Also check that the signing secret is this app's |
 | Slack can't verify the address | It must be the agents' address and end with `/agent/slack`, and the hub must be up to date |
 | ⛔ on your own message | Your member ID is missing or wrong. Remove the channel and add it again |
-| "Choose an AI model" | On the agent's page, pick a model and a daily credit |
+| "Choose an AI model" | On the agent's page, under **AI and memory**, pick a model and a daily credit |
 | "VAULT_KEY changed" | The encryption key was replaced. Remove the channel and add it again |
 
 The hub's **Settings** page shows the last error for each channel.

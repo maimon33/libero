@@ -148,12 +148,17 @@ export default {
       if (url.pathname === "/api/channels") {
         const parsed = parseChannel(body, env.DEV_ADMIN === "1");
         if (typeof parsed === "string") return json({ error: parsed }, 400);
-        const result = await hub.addChannel(parsed.channel, parsed.hint, list(body.kinds), list(body.agents), url.origin, admin);
+        const wait = waitOf(body.wait);
+        if (wait === null) return json({ error: "A step can wait for a day at most." }, 400);
+        const result = await hub.addChannel(parsed.channel, parsed.hint, list(body.kinds), list(body.agents), wait, url.origin, admin);
         // The webhook's signing secret is shown this once.
         return result.ok ? json({ ok: true, id: result.id, secret: parsed.channel.type === "webhook" ? parsed.channel.config.secret : undefined }, 201) : json({ error: result.error }, 409);
       }
       const [, channel, step] = url.pathname.match(/^\/api\/channels\/(\d{1,15})\/(filter|test|delete)$/) ?? [];
-      if (channel && step === "filter") return done(await hub.filterChannel(Number(channel), list(body.kinds), list(body.agents), admin));
+      if (channel && step === "filter") {
+        const wait = waitOf(body.wait);
+        return wait === null ? json({ error: "A step can wait for a day at most." }, 400) : done(await hub.filterChannel(Number(channel), list(body.kinds), list(body.agents), wait, admin));
+      }
       if (channel && step === "test") return done(await hub.testChannel(Number(channel)));
       if (channel && step === "delete") return done(await hub.deleteChannel(Number(channel), admin));
 
@@ -188,6 +193,12 @@ export default {
     return json({ error: "method not allowed" }, 405);
   },
 } satisfies ExportedHandler<Env>;
+
+/** Minutes before a channel hears about an alert that nobody reacted to. */
+function waitOf(value: unknown): number | null {
+  const n = value ?? 0;
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 1440 ? n : null;
+}
 
 function challengeOf(raw: string): string | null {
   try {
