@@ -922,6 +922,113 @@ test("Slack: replies in a thread, only from the right people, and tokens are enc
   }
 });
 
+test("Telegram: the same conversations, by replies and commands", async () => {
+  const got = [], base = "http://localhost:8802", token = "123456:" + "B".repeat(35), secret = createHash("sha256").update(`libero-telegram-v1\n${token}`).digest("hex");
+  let waiting = [];
+  const side = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    const [, bot, method] = req.url.match(/^\/bot([^/]+)\/(\w+)$/) ?? [], m = { method, ...JSON.parse(body) };
+    got.push(m); m.id = 1000 + got.length;
+    const send = (code, v) => res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(v));
+    if (bot !== token) return send(401, { ok: false, description: "Unauthorized" });
+    send(200, { ok: true, result: method === "getMe" ? { username: "my_libero_bot" } : method === "getUpdates" ? waiting : method === "sendMessage" ? { message_id: m.id } : true });
+  });
+  await new Promise((r) => side.listen(8803, "127.0.0.1", r));
+  hub(8802, { ...VARS, TEST_NOTIFY_URL: "http://127.0.0.1:8803", TEST_CLOSE_AFTER_MS: "4000" });
+  await until(base, () => fetch(base).then(() => true), 90_000);
+  const api = async (path, body) => { const r = await post(base, path, body); return { status: r.status, ...(await r.json()) }; };
+  const now = async () => (await fetch(base + "/api/state")).json();
+  let n = 0;
+  const update = async (text, over = {}, header = secret) => {
+    const id = over.message_id ?? ++n;
+    const { status } = await post(base, "/agent/telegram", { update_id: id, message: { message_id: id, from: { id: 111, first_name: "Dana" }, chat: { id: -100200, type: "supergroup", title: "Ops" }, text, ...over } }, { "X-Telegram-Bot-Api-Secret-Token": header });
+    return [status, id];
+  };
+  const posts = () => got.filter((m) => m.method === "sendMessage"), to = (id, text) => until(text, () => posts().find((m) => m.reply_parameters?.message_id === id && m.text.includes(text)));
+  const marked = (id, emoji) => until(`${emoji} on ${id}`, () => got.find((m) => m.method === "setMessageReaction" && m.message_id === id && (m.reaction[0]?.emoji ?? "") === emoji), 15_000);
+  try {
+    // Finding the numbers, and adding it. Without people it stays one way, and needs no webhook.
+    waiting = [{ message: { chat: { id: -100200, title: "Ops", type: "supergroup" }, from: { id: 111, first_name: "Dana" } } }, { message: { chat: { id: 111, type: "private" }, from: { id: 111, first_name: "Dana" } } }, { message: { chat: { id: 5 }, from: { id: 6, is_bot: true } } }];
+    assert.deepEqual((await api("/api/telegram/find", { token })).chats.map((c) => [c.chat, c.user, c.name]), [["-100200", "111", "Ops"], ["111", "111", "private chat"]]);
+    assert.match((await api("/api/telegram/find", { token: "123456:" + "C".repeat(35) })).error, /refused the bot token/);
+    const app = { type: "telegram", token, chat: "-100200", users: "111, 222", kinds: ["issue", "resolved"] };
+    for (const bad of [{ users: "dana" }, { chat: "@public" }]) assert.equal((await api("/api/channels", { ...app, ...bad })).status, 400, JSON.stringify(bad));
+    const one = await api("/api/channels", { ...app, users: "" });
+    assert.equal(one.status, 201);
+    assert.ok(!got.some((m) => m.method === "setWebhook"));
+    assert.deepEqual((await update("hi"))[0], 401, "nobody can answer yet");
+    await api(`/api/channels/${one.id}/delete`, {});
+    const group = await api("/api/channels", app), direct = await api("/api/channels", { ...app, chat: "111", users: "111", kinds: [] });
+    assert.deepEqual([group.status, direct.status], [201, 201]);
+    const hook = got.find((m) => m.method === "setWebhook");
+    assert.deepEqual([hook.url, hook.secret_token, hook.allowed_updates], [base + "/agent/telegram", secret, ["message"]]);
+    assert.deepEqual([(await update("x", {}, "wrong"))[0], (await update("x", {}, ""))[0], (await update("x"))[0]], [401, 401, 200]);
+
+    const key = keypair(), { code } = await api("/api/enrollments", { name: "web-1" });
+    const id = (await (await post(base, "/agent/enroll", enrollBody(key, code, base))).json()).agent_id;
+    await api(`/api/agents/${id}/approve`, { fingerprint: printOf(key.pub, key.box) });
+    await api(`/api/agents/${id}/assignment`, { ...PLAN, jobs: [{ job: "system" }] });
+    const ws = new WebSocket(base.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } }), msgs = [], send = (m) => ws.send(JSON.stringify({ v: 1, ...m }));
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); msgs.push(m); if (m.type === "challenge") send({ type: "auth", signature: key.sign(authText(id, m.nonce, base)) }); };
+    await until("login", () => msgs.some((m) => m.type === "ready"));
+    send({ type: "status", hostname: "h", checks: ["disk"] });
+    send({ type: "issues", issues: [{ key: "system:disk", title: "Disk is <full> & slow", detail: "95%", explanation: "x", count: 1 }] });
+    const alert = await until("the alert", () => posts().find((m) => m.text.includes("Disk is")));
+    assert.ok(alert.text.includes("&lt;full&gt; &amp; slow") && alert.parse_mode === "HTML" && !alert.reply_parameters);
+    const answer = (text, over) => update(text, { reply_to_message: { message_id: alert.id }, ...over });
+
+    // Closed when quiet, open again with a reply. A reply to an answer belongs to the same conversation.
+    await marked(alert.id, "😴");
+    const [, q] = await answer("offer things");
+    await marked(q, "👀");
+    const said = await to(q, "To run this check, write <code>check disk</code>");
+    assert.ok(got.some((m) => m.method === "setMessageReaction" && m.message_id === alert.id && !m.reaction.length));
+    const [, q2] = await update("and then?", { reply_to_message: { message_id: said.id } });
+    await to(q2, "check disk"); // the stand-in for the model answers the same while "offer things" is in the thread
+    assert.ok(asked.at(-1).messages[0].content.includes("offer things"));
+
+    // Strangers, bots, other chats, other bots' commands and ordinary talk.
+    const before = posts().length, [, s] = await answer("mute 2h", { from: { id: 999 } });
+    await marked(s, "🤷");
+    await answer("mute 2h", { from: { id: 111, is_bot: true } }); await answer("mute 2h", { chat: { id: -5, type: "group" } }); await answer("/mute@other_bot 2h"); await update("mute 2h");
+    await sleep(500);
+    assert.equal(posts().length, before);
+    assert.equal((await now()).agents[0].muted_until, null);
+
+    // Commands work with and without the slash. The same message counts once.
+    const [, m1] = await answer("/mute@my_libero_bot 90m"); await to(m1, "Muted for 1 hour 30 minutes");
+    await answer("unmute", { message_id: m1 }); await sleep(300);
+    assert.ok((await now()).agents[0].muted_until);
+    const [, m2] = await answer("unmute"); await to(m2, "Not muted");
+    const [, m3] = await answer("/check disk");
+    const run = await until("the check", () => msgs.find((m) => m.type === "check"));
+    send({ type: "check_result", id: run.id, ok: true, output: "/ 95% </pre> <b>" });
+    assert.ok((await to(m3, "/ 95%")).text.includes("<pre>/ 95% &lt;/pre&gt; &lt;b&gt;</pre>"));
+    const [, m4] = await answer("/note web is a backup"); await to(m4, "Noted");
+    send({ type: "issues", issues: [] });
+    await to(alert.id, "This is over"); await marked(alert.id, "👌");
+    const [, m5] = await answer("/falsealarm test run"); await to(m5, "Closed as false alarm");
+
+    // New questions: a command in a group. In a private chat, people just write, and go on writing.
+    const [, h] = await update("/help"); await to(h, "/ask");
+    const [, a1] = await update("/ask how is web-1?"); await to(a1, "Free up space");
+    const alone = { chat: { id: 111, type: "private" } }, [, d1] = await update("hello, how is it?", alone); await to(d1, "Free up space");
+    const [, d2] = await update("tell me more", alone); await to(d2, "Free up space");
+    assert.ok(asked.at(-1).messages[0].content.includes("hello, how is it?"));
+    const [, d3] = await update("/ask something else", alone); await to(d3, "Free up space");
+    assert.ok(!asked.at(-1).messages[0].content.includes("hello, how is it?"));
+    ws.close();
+
+    // The bot is let go with its last channel.
+    await api(`/api/channels/${group.id}/delete`, {});
+    assert.ok(!got.some((m) => m.method === "deleteWebhook"));
+    await api(`/api/channels/${direct.id}/delete`, {});
+    assert.ok(got.some((m) => m.method === "deleteWebhook"));
+  } finally {
+    side.close(); side.closeAllConnections();
+  }
+});
+
 test("the agents' address has no page, no API and no way around the login", async () => {
   // Same hub, two addresses: people use localhost, agents 127.0.0.1.
   const page = "http://localhost:8799", door = "http://127.0.0.1:8799";

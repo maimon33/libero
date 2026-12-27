@@ -7,7 +7,9 @@ import { b64url, fingerprint, isKey, sha256, verify } from "./crypto";
 import { cost, MAX_OUTPUT_TOKENS } from "./models";
 import { KINDS, plain, send, type Channel, type Kind, type Message } from "./notify";
 import { cleanEvidence, copyText, isQuiet, OUTCOMES, question, quietError, readAnswer, type Before, type Case, type Earlier, type Evidence, type Said, type Snapshot } from "./threads";
-import { block, CLOSED, cut, escape, EYES, fromSlack, lasts, NOT_YOU, OVER, plainText, readCommand, readEvent, slack, type SlackEvent } from "./slack";
+import { fromSlack, heardInSlack, lasts, readCommand, readEvent, slack, slackLine } from "./slack";
+import { cut, type Heard, type Line } from "./talk";
+import { connect, hookSecret, readUpdate, telegram, telegramLine } from "./telegram";
 import { hasVault, isSealed, NO_VAULT, seal, unseal } from "./vault";
 import { isOld, LATEST } from "./version";
 
@@ -110,8 +112,8 @@ type ChannelRow = {
   last_error: string | null; last_ok_at: number | null;
 };
 
-/** A message in Slack that people can answer. `issue_id` is set when someone did, or when it was about an issue from the start. */
-type SlackThread = { channel_id: number; ts: string; alert_id: number | null; issue_id: number | null; last_at: number; closed: number };
+/** A message in a chat app that people can answer. `issue_id` is set when someone did, or when it was about an issue from the start. `asked` is the last message that a person wrote. */
+type TalkRow = { channel_id: number; root: string; alert_id: number | null; issue_id: number | null; last_at: number; closed: number; asked: string | null; asked_at: number };
 
 export class Hub extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -169,11 +171,13 @@ export class Hub extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS checks_agent ON checks (agent_id, id);
     `);
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS slack_threads (
-        channel_id INTEGER NOT NULL, ts TEXT NOT NULL, alert_id INTEGER, issue_id INTEGER, last_at INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (channel_id, ts)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS slack_threads_issue ON slack_threads (issue_id);
-      CREATE INDEX IF NOT EXISTS slack_threads_open ON slack_threads (last_at) WHERE closed = 0;
+      CREATE TABLE IF NOT EXISTS talks (
+        channel_id INTEGER NOT NULL, root TEXT NOT NULL, alert_id INTEGER, issue_id INTEGER, last_at INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
+        asked TEXT, asked_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (channel_id, root)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS talks_issue ON talks (issue_id);
+      CREATE INDEX IF NOT EXISTS talks_open ON talks (last_at) WHERE closed = 0;
+      -- Telegram has no threads, so the hub remembers which conversation each message belongs to.
+      CREATE TABLE IF NOT EXISTS talk_messages (channel_id INTEGER NOT NULL, id TEXT NOT NULL, root TEXT NOT NULL, PRIMARY KEY (channel_id, id)) WITHOUT ROWID;
       -- Seen messages, so that nothing is answered twice.
       CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;
     `);
@@ -185,6 +189,9 @@ export class Hub extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS paid_lookups (
         id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, at INTEGER NOT NULL, what TEXT NOT NULL, output TEXT);
     `);
+    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'slack_threads'").toArray().length) {
+      this.sql.exec("INSERT OR IGNORE INTO talks (channel_id, root, alert_id, issue_id, last_at, closed) SELECT channel_id, ts, alert_id, issue_id, last_at, closed FROM slack_threads; DROP TABLE slack_threads");
+    }
     // Agents table from the first version. Its agents become pending and must enroll again.
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(agents)").toArray().map((c) => c.name);
     if (!columns.includes("box_key")) {
@@ -482,7 +489,7 @@ export class Hub extends DurableObject<Env> {
     // Asked for in a thread: the answer belongs there too, and stays when the check itself is no longer kept.
     if (!done?.issue_id || !this.issue(done.issue_id)) return;
     this.say(done.issue_id, agentId, "check", done.what, output || "No output.");
-    if (done.actor.startsWith("slack:")) this.tell(done.issue_id, `${escape(done.what)}:\n${block(output || "No output.")}`);
+    if (fromChat(done.actor)) this.tell(done.issue_id, (l) => `${l.escape(done.what)}:\n${l.block(output || "No output.")}`);
   }
 
   /** Hides an issue. It stays hidden until it is resolved and happens again. */
@@ -507,6 +514,11 @@ export class Hub extends DurableObject<Env> {
       if (me.error) return { ok: false as const, error: me.error };
       channel.config.bot = String(me.data.user_id ?? "");
     }
+    if (channel.type === "telegram" && channel.config.users) {
+      const hook = await connect(this.env, channel.config.token!, this.env.AGENT_URL || page);
+      if (hook.error !== null) return { ok: false as const, error: hook.error };
+      channel.config.bot = hook.bot;
+    }
     const config = await seal(this.env, `channel:${channel.type}`, JSON.stringify(channel.config));
     const { id } = this.sql.exec<{ id: number }>(
       "INSERT INTO channels (type, config, hint, kinds, agents, page) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
@@ -528,7 +540,8 @@ export class Hub extends DurableObject<Env> {
     if (!row) return "No such channel.";
     this.sql.exec("DELETE FROM channels WHERE id = ?", id);
     this.sql.exec("DELETE FROM deliveries WHERE channel_id = ?", id);
-    this.sql.exec("DELETE FROM slack_threads WHERE channel_id = ?", id);
+    for (const table of ["talks", "talk_messages"]) this.sql.exec(`DELETE FROM ${table} WHERE channel_id = ?`, id);
+    if (row.type === "telegram") await this.unhook(row);
     this.log(actor, "channel.deleted", row.type);
     return null;
   }
@@ -562,7 +575,7 @@ export class Hub extends DurableObject<Env> {
   private async sendTo(row: ChannelRow, message: Message, about?: { alert: number; issue: number | null }): Promise<string | null> {
     const config = await this.open(row);
     const error = !config ? "The hub's VAULT_KEY changed, so it can't read this any more. Remove the channel and add it again."
-      : row.type === "slackapp" ? await this.sendSlack(row, config, message, about)
+      : this.line(row, config) ? await this.sendTalk(row, this.line(row, config)!, message, about)
       : await send(this.env, { type: row.type, config }, message);
     if (error) this.sql.exec("UPDATE channels SET last_error = ? WHERE id = ?", error, row.id);
     else this.sql.exec("UPDATE channels SET last_error = NULL, last_ok_at = ? WHERE id = ?", Date.now(), row.id);
@@ -614,28 +627,37 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  // ---- Slack ----
+  // ---- Conversations in Slack and Telegram ----
 
-  /** An alert starts a thread that people can answer. That it is over is said in the same thread. */
-  private async sendSlack(row: ChannelRow, config: Record<string, string>, m: Message, about?: { alert: number; issue: number | null }): Promise<string | null> {
-    const post = (body: Record<string, unknown>) => slack(this.env, config.token!, "chat.postMessage", { channel: config.channel, unfurl_links: false, unfurl_media: false, ...body });
-    const old = m.kind === "resolved" && about?.issue
-      ? this.sql.exec<SlackThread>("SELECT * FROM slack_threads WHERE channel_id = ? AND issue_id = ? ORDER BY ts DESC LIMIT 1", row.id, about.issue).toArray()[0] : undefined;
-    if (old) {
-      const { error } = await post({ text: escape(plain(m)), thread_ts: old.ts });
-      if (!error) await this.react(config, old.ts, OVER);
-      return error;
-    }
-    const { error, data } = await post({ text: escape(plain(m)) });
-    if (!error && about && m.kind !== "approval" && typeof data.ts === "string") {
-      this.sql.exec("INSERT OR REPLACE INTO slack_threads VALUES (?, ?, ?, ?, ?, 0)", row.id, data.ts, about.alert, about.issue, Date.now());
-      await this.schedule(Date.now() + this.closeAfter);
-    }
-    return error;
+  /** How to talk in this channel. Null if nobody can answer there. */
+  private line(row: ChannelRow, config: Record<string, string>): Line | null {
+    if (row.type === "slackapp") return slackLine(this.env, config);
+    return row.type === "telegram" && config.users ? telegramLine(this.env, config) : null;
   }
 
-  private react(config: Record<string, string>, ts: string, name: string, remove = false) {
-    return slack(this.env, config.token!, remove ? "reactions.remove" : "reactions.add", { channel: config.channel, timestamp: ts, name });
+  private talk(channel: number, root: string): TalkRow | undefined {
+    return this.sql.exec<TalkRow>("SELECT * FROM talks WHERE channel_id = ? AND root = ?", channel, root).toArray()[0];
+  }
+
+  private belongs(row: ChannelRow, id: string, root: string): void {
+    if (row.type === "telegram" && id) this.sql.exec("INSERT OR REPLACE INTO talk_messages VALUES (?, ?, ?)", row.id, id, root);
+  }
+
+  /** An alert starts a conversation that people can answer. That it is over is said in the same one. */
+  private async sendTalk(row: ChannelRow, line: Line, m: Message, about?: { alert: number; issue: number | null }): Promise<string | null> {
+    const text = line.escape(plain(m));
+    const old = m.kind === "resolved" && about?.issue
+      ? this.sql.exec<TalkRow>("SELECT * FROM talks WHERE channel_id = ? AND issue_id = ? ORDER BY last_at DESC LIMIT 1", row.id, about.issue).toArray()[0] : undefined;
+    const { error, id } = await line.post(text, old?.root);
+    if (error) return error;
+    if (old) {
+      this.belongs(row, id, old.root);
+      await line.react(old.root, "over");
+    } else if (about && m.kind !== "approval" && id) {
+      this.sql.exec("INSERT OR REPLACE INTO talks (channel_id, root, alert_id, issue_id, last_at) VALUES (?, ?, ?, ?, ?)", row.id, id, about.alert, about.issue, Date.now());
+      await this.schedule(Date.now() + this.closeAfter);
+    }
+    return null;
   }
 
   /** Slack wants an answer within 3 seconds, so this only checks who sent it. False if it wasn't Slack. */
@@ -646,82 +668,128 @@ export class Hub extends DurableObject<Env> {
       // One app can serve several channels, so look for the one that this was written in.
       const e = readEvent(raw);
       if (e && e.channel !== config.channel) continue;
-      if (e) this.ctx.waitUntil(this.heard(row, config, e).catch((x) => console.error("slack", x)));
+      if (e) this.listen(row, config, heardInSlack(e, config.bot ?? ""));
       return true;
     }
     return false;
   }
 
-  /** Someone wrote in the channel. Only answers in a known thread and messages to the bot are for the hub. */
-  private async heard(row: ChannelRow, config: Record<string, string>, e: SlackEvent): Promise<void> {
-    const root = e.thread_ts ?? e.ts;
-    const find = () => this.sql.exec<SlackThread>("SELECT * FROM slack_threads WHERE channel_id = ? AND ts = ?", row.id, root).toArray()[0];
-    let thread = find();
-    if (!thread && !(config.bot && e.text.includes(`<@${config.bot}>`))) return;
-    // Slack repeats an event that it thinks got lost, and sends a mention twice: as a mention and as a message.
-    if (!this.firstTime(`s:${row.id}:${e.ts}`, Date.now() + DAY_MS)) return;
-    if (!config.users!.split(",").includes(e.user)) return void (await this.react(config, e.ts, NOT_YOU));
+  /** False if it wasn't Telegram. */
+  async telegramUpdate(secret: string, raw: string): Promise<boolean> {
+    let known = false;
+    // Compared as hashes, so that the time it takes says nothing about the secret.
+    const given = await hookSecret(secret);
+    for (const row of this.sql.exec<ChannelRow>("SELECT * FROM channels WHERE type = 'telegram' ORDER BY id").toArray()) {
+      const config = await this.open(row);
+      if (!config?.users || (await hookSecret(await hookSecret(config.token!))) !== given) continue;
+      known = true;
+      const update = readUpdate(raw);
+      if (update?.chat !== config.chat) continue;
+      const heard = update!.heard(config.bot ?? "");
+      if (heard) this.listen(row, config, heard);
+      break;
+    }
+    return known;
+  }
 
-    const say = (text: string) => slack(this.env, config.token!, "chat.postMessage", { channel: config.channel, thread_ts: root, text, unfurl_links: false, unfurl_media: false });
-    const text = plainText(e.text, config.bot ?? ""), actor = `slack:${e.user}`;
-    if (!thread) {
+  /** Telegram stops sending messages here, unless another channel uses the same bot. */
+  private async unhook(row: ChannelRow): Promise<void> {
+    const config = await this.open(row);
+    if (!config?.users) return;
+    for (const other of this.sql.exec<ChannelRow>("SELECT * FROM channels WHERE type = 'telegram'").toArray()) {
+      const theirs = await this.open(other);
+      if (theirs?.users && theirs.token === config.token) return;
+    }
+    await telegram(this.env, config.token!, "deleteWebhook", {});
+  }
+
+  private listen(row: ChannelRow, config: Record<string, string>, e: Heard): void {
+    const line = this.line(row, config)!;
+    this.ctx.waitUntil(this.heard(row, config, line, e).catch((x) => console.error(line.name, x)));
+  }
+
+  /** Someone wrote in the channel. Only answers in a known conversation and messages to the bot are for the hub. */
+  private async heard(row: ChannelRow, config: Record<string, string>, line: Line, e: Heard): Promise<void> {
+    const belongs = e.root && this.sql.exec<{ root: string }>("SELECT root FROM talk_messages WHERE channel_id = ? AND id = ?", row.id, e.root).toArray()[0]?.root;
+    let talk = e.root ? this.talk(row.id, belongs || e.root) : undefined;
+    if (!talk && !e.toMe && !e.direct) return;
+    // Slack repeats an event that it thinks got lost, and sends a mention twice: as a mention and as a message.
+    if (!this.firstTime(`${line.name}:${row.id}:${e.id}`, Date.now() + DAY_MS)) return;
+    if (!config.users!.split(",").includes(e.user)) return void (await line.react(e.id, "stranger"));
+    // In a chat with only the bot, people just go on writing. That goes on with what they last asked about, for a while.
+    if (!talk && !e.root && e.direct && !e.fresh) {
+      talk = this.sql.exec<TalkRow>("SELECT * FROM talks WHERE channel_id = ? AND closed = 0 AND asked_at > ? ORDER BY asked_at DESC LIMIT 1", row.id, Date.now() - this.closeAfter).toArray()[0];
+    }
+    if (e.fresh) talk = undefined;
+
+    const root = talk?.root ?? (line.name === "slack" ? e.root! : e.id), actor = `${line.name}:${e.user}`, { text } = e;
+    const say = async (what: string) => this.belongs(row, (await line.post(what, root, e.id)).id, root);
+    const command = readCommand(text);
+    if (!talk && (command.do === "help" || !text)) return this.help(row, line, undefined, say);
+    if (!talk) {
       const agent = this.agentIn(text, JSON.parse(row.agents) as string[]);
-      if (typeof agent === "string") return void (await say(escape(agent)));
+      if (typeof agent === "string") return say(line.escape(agent));
       const now = Date.now();
       // A question of its own: a thread that is about the agent and not about a report.
       const { id } = this.sql.exec<{ id: number }>(
         "INSERT INTO issues (agent_id, key, title, detail, explanation, count, opened_at, last_at, resolved_at) VALUES (?, ?, ?, '', '', 1, ?, ?, ?) RETURNING id",
-        agent.id, `event:question:${e.ts}`, text.slice(0, 120) || "A question from Slack", now, now, now).one();
-      this.sql.exec("INSERT INTO slack_threads VALUES (?, ?, NULL, ?, ?, 0)", row.id, root, id, now);
-      thread = find()!;
+        agent.id, `event:question:${row.id}:${e.id}`, text.slice(0, 120), now, now, now).one();
+      this.sql.exec("INSERT OR REPLACE INTO talks (channel_id, root, issue_id, last_at) VALUES (?, ?, ?, ?)", row.id, root, id, now);
+      talk = this.talk(row.id, root)!;
     }
-    let issue = thread.issue_id;
+    let issue = talk.issue_id;
     if (!issue) {
-      const made = thread.alert_id ? await this.threadOfAlert(thread.alert_id) : { ok: false as const, error: "This alert is gone." };
-      if (!made.ok) return void (await say(made.error));
+      const made = talk.alert_id ? await this.threadOfAlert(talk.alert_id) : { ok: false as const, error: "This alert is gone." };
+      if (!made.ok) return say(made.error);
       issue = made.id;
     }
-    this.sql.exec("UPDATE slack_threads SET issue_id = ?, last_at = ?, closed = 0 WHERE channel_id = ? AND ts = ?", issue, Date.now(), row.id, root);
+    this.belongs(row, e.id, root);
+    this.sql.exec("UPDATE talks SET issue_id = ?1, last_at = ?2, closed = 0, asked = ?3, asked_at = ?2 WHERE channel_id = ?4 AND root = ?5", issue, Date.now(), e.id, row.id, root);
     await this.schedule(Date.now() + this.closeAfter);
-    if (thread.closed) await this.react(config, root, CLOSED, true);
+    if (talk.closed) await line.react(root, "closed", true);
 
     const about = this.issue(issue);
-    if (!about) return void (await say("This report was deleted."));
-    const command = readCommand(text), page = `${row.page}/#/report/${issue}`;
+    if (!about) return say("This report was deleted.");
     switch (command.do) {
-      case "help": {
-        const agent = this.approved(about.agent_id), checks = agent ? this.offered(agent) : [];
-        return void (await say([
-          "Ask me anything about this report, or write one of these:",
-          "• `mute 2h`, `unmute`: hold back this agent's messages", "• `fixed`, `expected`, `false alarm`: how it ended. Add a reason after a comma.",
-          "• `note: …`: something lasting about this machine", ...(checks.length ? [`• \`check …\`: ${checks.slice(0, 20).map((c) => `\`${escape(c)}\``).join(", ")}`] : []), page,
-        ].join("\n")));
-      }
+      case "help":
+        return this.help(row, line, about, say);
       case "mute": {
         const error = await this.mute(about.agent_id, command.minutes, actor);
-        return void (await say(error ?? (command.minutes ? `Muted for ${lasts(command.minutes)}. What is still wrong then is sent then.` : "Not muted any more.")));
+        return say(error ?? (command.minutes ? `Muted for ${lasts(command.minutes)}. What is still wrong then is sent then.` : "Not muted any more."));
       }
       case "outcome": {
         const error = await this.setOutcome(issue, command.outcome, command.note, actor);
-        return void (await say(error ?? `Closed as ${command.outcome}. The AI will know next time.`));
+        return say(error ?? `Closed as ${command.outcome}. The AI will know next time.`);
       }
       case "note": {
         const error = await this.addNote(about.agent_id, command.text, "", actor);
-        return void (await say(error ?? "Noted. The AI will know next time."));
+        return say(error ?? "Noted. The AI will know next time.");
       }
       case "check": {
         const run = await this.threadCheck(issue, command.what, actor); // the answer comes through tell()
-        return void (await (run.ok ? this.react(config, e.ts, EYES) : say(escape(run.error))));
+        return run.ok ? void (await line.react(e.id, "seen")) : say(line.escape(run.error));
       }
       case "ask": {
-        if (!text) return void (await say("Write a question, or `help`."));
-        if (text.length > 4000) return void (await say("Write 4000 characters at most."));
-        const seen = this.react(config, e.ts, EYES);
+        if (!text) return say(`Write a question, or ${line.code("help")}.`);
+        if (text.length > 4000) return say("Write 4000 characters at most.");
+        const seen = line.react(e.id, "seen");
         const error = await threadCall(this.env, this, issue, text, actor); // the answer comes through tell()
         await seen;
-        if (error) await say(escape(error));
+        if (error) await say(line.escape(error));
       }
     }
+  }
+
+  private help(row: ChannelRow, line: Line, about: IssueRow | undefined, say: (text: string) => Promise<void>): Promise<void> {
+    const agent = about && this.approved(about.agent_id), checks = agent ? this.offered(agent) : [], c = line.code;
+    const start = line.name === "slack" ? "Mention me with a question" : `Write ${c("/ask")} and a question`;
+    return say([
+      about ? "Ask me anything about this, or write one of these:" : `Answer an alert to talk about it. ${start} to start something new. In an answer, you can also write:`,
+      `• ${c("mute 2h")}, ${c("unmute")}: hold back this agent's messages`, `• ${c("fixed")}, ${c("expected")}, ${c("false alarm")}: how it ended. Add a reason after a comma.`,
+      `• ${c("note: …")}: something lasting about the machine`,
+      ...(checks.length ? [`• ${c("check …")}: ${checks.slice(0, 20).map(c).join(", ")}`] : about ? [] : [`• ${c("check disk")}: a check that the machine allows`]),
+      line.escape(about ? `${row.page}/#/report/${about.id}` : row.page),
+    ].join("\n"));
   }
 
   /** Which agent a new question is about: the one it names, or the only one there is. Otherwise, what to ask back. */
@@ -733,39 +801,39 @@ export class Hub extends DurableObject<Env> {
     const named = agents.filter((a) => words.includes(` ${a.name.toLowerCase()} `));
     if (named.length === 1) return named[0]!;
     if (agents.length === 1) return agents[0]!;
-    return `Which one is this about? Mention me again with one name: ${(named.length ? named : agents).slice(0, 30).map((a) => a.name).join(", ")}`;
+    return `Which one is this about? Ask again with one name: ${(named.length ? named : agents).slice(0, 30).map((a) => a.name).join(", ")}`;
   }
 
-  /** Brings an answer back to Slack if the question came from there. */
-  private tell(issue: number, text: string): void {
-    const threads = this.sql.exec<SlackThread>("SELECT * FROM slack_threads WHERE issue_id = ?", issue).toArray();
+  /** Brings an answer to the conversation where this was asked last. */
+  private tell(issue: number, text: (line: Line) => string): void {
+    const t = this.sql.exec<TalkRow>("SELECT * FROM talks WHERE issue_id = ? AND asked_at > 0 ORDER BY asked_at DESC LIMIT 1", issue).toArray()[0], row = t && this.channel(t.channel_id);
+    if (!t || !row) return;
     this.ctx.waitUntil((async () => {
-      for (const t of threads) {
-        const row = this.channel(t.channel_id), config = row && (await this.open(row));
-        if (!row || !config) continue;
-        this.sql.exec("UPDATE slack_threads SET last_at = ?, closed = 0 WHERE channel_id = ? AND ts = ?", Date.now(), t.channel_id, t.ts);
-        if (t.closed) await this.react(config, t.ts, CLOSED, true);
-        const { error } = await slack(this.env, config.token!, "chat.postMessage", { channel: config.channel, thread_ts: t.ts, text, unfurl_links: false, unfurl_media: false });
-        if (error) this.sql.exec("UPDATE channels SET last_error = ? WHERE id = ?", error, row.id);
-      }
+      const config = await this.open(row), line = config && this.line(row, config);
+      if (!line) return;
+      this.sql.exec("UPDATE talks SET last_at = ?, closed = 0 WHERE channel_id = ? AND root = ?", Date.now(), t.channel_id, t.root);
+      if (t.closed) await line.react(t.root, "closed", true);
+      const { error, id } = await line.post(text(line), t.root, t.asked ?? undefined);
+      if (error) this.sql.exec("UPDATE channels SET last_error = ? WHERE id = ?", error, row.id);
+      else this.belongs(row, id, t.root);
       await this.schedule(Date.now() + this.closeAfter);
     })());
   }
 
-  /** Whether the last question in a thread came from Slack. */
-  private askedInSlack(issue: number): boolean {
-    return this.sql.exec<{ actor: string }>("SELECT actor FROM messages WHERE issue_id = ? AND kind = 'owner' ORDER BY id DESC LIMIT 1", issue).toArray()[0]?.actor.startsWith("slack:") ?? false;
+  /** Whether the last question in a thread came from Slack or Telegram. */
+  private askedInChat(issue: number): boolean {
+    return fromChat(this.sql.exec<{ actor: string }>("SELECT actor FROM messages WHERE issue_id = ? AND kind = 'owner' ORDER BY id DESC LIMIT 1", issue).toArray()[0]?.actor);
   }
 
-  /** Marks threads that nobody wrote in for a while. A later answer opens them again. Returns when the next one is due. */
+  /** Marks conversations that nobody wrote in for a while. A later answer opens them again. Returns when the next one is due. */
   private async closeQuiet(now: number): Promise<number> {
-    for (const t of this.sql.exec<SlackThread>("SELECT * FROM slack_threads WHERE closed = 0 AND last_at <= ? ORDER BY last_at LIMIT 20", now - this.closeAfter).toArray()) {
-      // Closed first, so that a Slack that is down isn't asked again and again.
-      this.sql.exec("UPDATE slack_threads SET closed = 1 WHERE channel_id = ? AND ts = ?", t.channel_id, t.ts);
+    for (const t of this.sql.exec<TalkRow>("SELECT * FROM talks WHERE closed = 0 AND last_at <= ? ORDER BY last_at LIMIT 20", now - this.closeAfter).toArray()) {
+      // Closed first, so that an app that is down isn't asked again and again.
+      this.sql.exec("UPDATE talks SET closed = 1 WHERE channel_id = ? AND root = ?", t.channel_id, t.root);
       const row = this.channel(t.channel_id), config = row && (await this.open(row));
-      if (config) await this.react(config, t.ts, CLOSED);
+      if (config) await this.line(row, config)?.react(t.root, "closed");
     }
-    const { at } = this.sql.exec<{ at: number | null }>("SELECT MIN(last_at) AS at FROM slack_threads WHERE closed = 0").one();
+    const { at } = this.sql.exec<{ at: number | null }>("SELECT MIN(last_at) AS at FROM talks WHERE closed = 0").one();
     return at === null ? Infinity : Math.max(at + this.closeAfter, Date.now() + 1000);
   }
 
@@ -1425,7 +1493,7 @@ export class Hub extends DurableObject<Env> {
     // A key that can't be opened any more is asked for again.
     if (row.wake && !text) this.sql.exec("UPDATE agents SET wake = NULL, wake_id = NULL WHERE id = ?", row.id);
     const every = Math.round(((JSON.parse(row.status!) as Status).every_s ?? 600) / 60);
-    if (error && this.askedInSlack(issue)) this.tell(issue, `I can't wake the agent in AWS right now, so the answer comes with its next run, within ${every} minutes.`);
+    if (error && this.askedInChat(issue)) this.tell(issue, () => `I can't wake the agent in AWS right now, so the answer comes with its next run, within ${every} minutes.`);
   }
 
   /** What the agent found. Returns the questions that can go on now. */
@@ -1492,24 +1560,24 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  /** The end of a question: the answer or what went wrong goes to the thread, and to Slack if it was asked there. */
+  /** The end of a question: the answer or what went wrong goes to the thread, and to Slack or Telegram if it was asked there. */
   private finish(id: number, model: string, end: { error: string } | { content: Block[]; checks: string[]; names: string[] }): void {
     this.sql.exec("DELETE FROM looks WHERE issue_id = ?", id);
     const issue = this.issue(id);
     if (!issue) return;
     this.sql.exec("UPDATE issues SET asking_at = 0 WHERE id = ?", id);
-    const inSlack = this.askedInSlack(id);
+    const inChat = this.askedInChat(id);
     if ("error" in end) {
       this.say(id, issue.agent_id, "error", "", end.error);
-      if (inSlack) this.tell(id, end.error);
+      if (inChat) this.tell(id, (l) => l.escape(end.error));
       return;
     }
     const { text: answer, offers } = readAnswer(end.content, end.checks);
     const text = end.names.length ? `${answer}\n\nLooked up: ${end.names.join("; ")}` : answer;
     this.say(id, issue.agent_id, "ai", model, text, offers);
-    if (!inSlack) return;
-    this.tell(id, [escape(cut(text)), ...(offers?.checks ?? []).map((c) => `To run this check, write \`check ${escape(c)}\``),
-      ...(offers?.note ? [`To keep this, write \`note: ${escape(offers.note)}\``] : [])].join("\n"));
+    if (!inChat) return;
+    this.tell(id, (l) => [l.escape(cut(text)), ...(offers?.checks ?? []).map((c) => `To run this check, write ${l.code(`check ${c}`)}`),
+      ...(offers?.note ? [`To keep this, write ${l.code(`note: ${offers.note}`)}`] : [])].join("\n"));
   }
 
   async threadCheck(id: number, what: string, actor: string) {
@@ -1612,7 +1680,8 @@ export class Hub extends DurableObject<Env> {
     }
     this.tidy(now);
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
-    this.sql.exec("DELETE FROM slack_threads WHERE last_at < ?", now - 90 * DAY_MS);
+    this.sql.exec("DELETE FROM talks WHERE last_at < ?", now - 90 * DAY_MS);
+    this.sql.exec("DELETE FROM talk_messages WHERE NOT EXISTS (SELECT 1 FROM talks t WHERE t.channel_id = talk_messages.channel_id AND t.root = talk_messages.root)");
     this.sql.exec("DELETE FROM paid_lookups WHERE at < ?", now - 2 * DAY_MS);
     this.sql.exec("DELETE FROM alerts WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM calls WHERE at < ?", now - 90 * DAY_MS);
@@ -1657,6 +1726,8 @@ export class Hub extends DurableObject<Env> {
 }
 
 // ---- Helpers ----
+
+const fromChat = (actor: string | undefined): boolean => /^(slack|telegram):/.test(actor ?? "");
 
 function days(seconds: number): string {
   const [n, unit] = seconds >= 172_800 ? [seconds / 86_400, "days"] : seconds >= 7200 ? [seconds / 3600, "hours"] : [Math.max(1, seconds / 60), "minutes"];
