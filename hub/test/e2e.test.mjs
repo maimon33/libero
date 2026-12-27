@@ -1029,6 +1029,65 @@ test("Telegram: the same conversations, by replies and commands", async () => {
   }
 });
 
+test("steps: the next one hears only if nobody reacted, or if the first can't be reached", async () => {
+  const got = [], base = "http://localhost:8804";
+  let down = "";
+  const side = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    if (req.url === down) return res.writeHead(500).end();
+    got.push({ to: req.url, ...JSON.parse(body) }); res.setHeader("Content-Type", "application/json").end("{}");
+  });
+  await new Promise((r) => side.listen(8805, "127.0.0.1", r));
+  const p = hub(8804, { ...VARS, TEST_DOWN_AFTER_MS: "600000" });
+  await until(base, () => fetch(base).then(() => true), 90_000);
+  const api = async (path, body) => { const r = await post(base, path, body); return { status: r.status, ...(await r.json()) }; };
+  const now = async () => (await fetch(base + "/api/state")).json();
+  const all = ["issue", "resolved", "restart"], channel = (path, wait) => api("/api/channels", { type: "webhook", url: `http://localhost:8805${path}`, kinds: all, wait });
+  const told = (to, title, kind = "issue") => got.filter((m) => m.to === to && m.title === title && m.kind === kind).length;
+  try {
+    for (const bad of [-1, 1.5, 1441, "5"]) assert.equal((await channel("/x", bad)).status, 400, String(bad));
+    const second = await channel("/second", 6), third = await channel("/third", 9), first = await channel("/first", 5);
+    assert.deepEqual((await now()).channels.map((c) => c.wait), [6, 9, 5]);
+    const key = keypair(), { code } = await api("/api/enrollments", { name: "web-1" });
+    const id = (await (await post(base, "/agent/enroll", enrollBody(key, code, base))).json()).agent_id;
+    await api(`/api/agents/${id}/approve`, { fingerprint: printOf(key.pub, key.box) });
+    await api(`/api/agents/${id}/assignment`, { ...PLAN, model: null, jobs: [{ job: "system" }] });
+    const ws = new WebSocket(base.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } }), send = (m) => ws.send(JSON.stringify({ v: 1, ...m }));
+    await new Promise((r) => { ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "challenge") send({ type: "auth", signature: key.sign(authText(id, m.nonce, base)) }); if (m.type === "ready") r(); }; });
+    const issue = (name) => ({ key: `system:${name}`, title: name, detail: "d", count: 1 }), open = async (name) => (await until(name, async () => (await now()).issues.find((i) => i.title === name))).id;
+    send({ type: "status", hostname: "h", uptime_s: 1000 });
+    // Its wait is 5 minutes, but it is the first step, so it hears at once. The others wait from there on.
+    send({ type: "issues", issues: [issue("seen"), issue("ignored"), issue("brief")] });
+    await until("the first step", () => ["seen", "ignored", "brief"].every((t) => told("/first", t)));
+    assert.equal(told("/second", "seen"), 0);
+    // Someone says something about one, and one is over by itself.
+    await api(`/api/reports/${await open("seen")}/outcome`, { outcome: "fixed", note: "" });
+    send({ type: "issues", issues: [issue("seen"), issue("ignored")] });
+    await until("over, for the first", () => told("/first", "brief", "resolved"));
+    // A restart is no reason to wake up the next step.
+    send({ type: "status", hostname: "h", uptime_s: 5 });
+    await until("the restart", () => got.some((m) => m.to === "/first" && m.kind === "restart"));
+    await until("the second step", () => told("/second", "ignored"), 80_000);
+    assert.match(got.find((m) => m.to === "/second").detail, /^Nobody reacted for 1 minute\.\nd$/);
+    assert.deepEqual([told("/second", "seen"), told("/second", "brief"), told("/second", "brief", "resolved"), got.filter((m) => m.to === "/second").length], [0, 0, 0, 1]);
+    // Over goes to those who heard about it.
+    send({ type: "issues", issues: [issue("seen")] });
+    await until("over, for both", () => told("/first", "ignored", "resolved") && told("/second", "ignored", "resolved"));
+    // The first can't be reached: the second hears at once, and the third still waits.
+    down = "/first";
+    send({ type: "issues", issues: [issue("seen"), issue("urgent")] });
+    await until("the second, at once", () => told("/second", "urgent"), 15_000);
+    assert.match(got.at(-1).detail, /could not be reached/);
+    assert.equal(got.filter((m) => m.to === "/third").length, 0);
+    // Changing a step.
+    assert.equal((await api(`/api/channels/${third.id}/filter`, { kinds: all, agents: [], wait: 0 })).status, 200);
+    assert.equal((await now()).channels.find((c) => c.id === third.id).wait, 0);
+    ws.close();
+  } finally {
+    side.close(); side.closeAllConnections();
+  }
+});
+
 test("the agents' address has no page, no API and no way around the login", async () => {
   // Same hub, two addresses: people use localhost, agents 127.0.0.1.
   const page = "http://localhost:8799", door = "http://127.0.0.1:8799";

@@ -69,7 +69,7 @@ on every run. Names in your account, such as those of users and buckets, are par
 
 Ask "why did costs jump yesterday?" and the AI looks it up in your account. To turn it on:
 
-1. On the agent's page, press **?** next to **AWS questions**, and run the line in CloudShell or with the AWS CLI.
+1. On the agent's page, open **Jobs**, press **?** next to **AWS questions**, and run the line in CloudShell or with the AWS CLI.
 2. Tick **AWS questions** and save. The agent also needs an AI model and a daily credit.
 3. Ask on the page of any report or alert, in its [Slack](slack.md) thread or [Telegram](telegram.md) chat, or by asking the bot something new.
 

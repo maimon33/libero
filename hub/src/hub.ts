@@ -109,7 +109,7 @@ type CheckRow = { id: number; what: string; actor: string; at: number; done_at: 
 
 type ChannelRow = {
   id: number; type: Channel["type"]; config: string; hint: string; kinds: string; agents: string; page: string;
-  last_error: string | null; last_ok_at: number | null;
+  last_error: string | null; last_ok_at: number | null; wait: number;
 };
 
 /** A message in a chat app that people can answer. `issue_id` is set when someone did, or when it was about an issue from the start. `asked` is the last message that a person wrote. */
@@ -191,6 +191,14 @@ export class Hub extends DurableObject<Env> {
     `);
     if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'slack_threads'").toArray().length) {
       this.sql.exec("INSERT OR IGNORE INTO talks (channel_id, root, alert_id, issue_id, last_at, closed) SELECT channel_id, ts, alert_id, issue_id, last_at, closed FROM slack_threads; DROP TABLE slack_threads");
+    }
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "wait")) {
+      // Steps: a channel with a wait (in minutes) hears about an alert only if nobody reacted to it by then.
+      this.sql.exec(`
+        ALTER TABLE channels ADD COLUMN wait INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE deliveries ADD COLUMN delay INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE told (alert_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, PRIMARY KEY (alert_id, channel_id)) WITHOUT ROWID;
+      `);
     }
     // Agents table from the first version. Its agents become pending and must enroll again.
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(agents)").toArray().map((c) => c.name);
@@ -358,7 +366,7 @@ export class Hub extends DurableObject<Env> {
     if (!row) return "Approve the agent first.";
     const until = minutes ? Date.now() + minutes * 60_000 : null;
     this.sql.exec("UPDATE agents SET muted_until = ? WHERE id = ?", until, id);
-    this.sql.exec("UPDATE deliveries SET next_at = ? WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ?)", until ?? Date.now(), id);
+    this.sql.exec("UPDATE deliveries SET next_at = ? + delay WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ?)", until ?? Date.now(), id);
     this.log(actor, until ? "agent.muted" : "agent.unmuted", row.name);
     await this.schedule(until ?? Date.now());
     return null;
@@ -505,7 +513,7 @@ export class Hub extends DurableObject<Env> {
 
   // ---- Notifications ----
 
-  async addChannel(channel: Channel, hint: string, kinds: string[], agents: string[], page: string, actor: string) {
+  async addChannel(channel: Channel, hint: string, kinds: string[], agents: string[], wait: number, page: string, actor: string) {
     const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM channels").one();
     if (n >= MAX_CHANNELS) return { ok: false as const, error: `${MAX_CHANNELS} channels at most.` };
     if (!hasVault(this.env)) return { ok: false as const, error: NO_VAULT };
@@ -521,16 +529,16 @@ export class Hub extends DurableObject<Env> {
     }
     const config = await seal(this.env, `channel:${channel.type}`, JSON.stringify(channel.config));
     const { id } = this.sql.exec<{ id: number }>(
-      "INSERT INTO channels (type, config, hint, kinds, agents, page) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-      channel.type, config, hint, JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), page).one();
+      "INSERT INTO channels (type, config, hint, kinds, agents, wait, page) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+      channel.type, config, hint, JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), wait, page).one();
     this.log(actor, "channel.added", channel.type);
     return { ok: true as const, id };
   }
 
-  async filterChannel(id: number, kinds: string[], agents: string[], actor: string): Promise<string | null> {
+  async filterChannel(id: number, kinds: string[], agents: string[], wait: number, actor: string): Promise<string | null> {
     const row = this.channel(id);
     if (!row) return "No such channel.";
-    this.sql.exec("UPDATE channels SET kinds = ?, agents = ? WHERE id = ?", JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), id);
+    this.sql.exec("UPDATE channels SET kinds = ?, agents = ?, wait = ? WHERE id = ?", JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), wait, id);
     this.log(actor, "channel.changed", row.type);
     return null;
   }
@@ -595,18 +603,52 @@ export class Hub extends DurableObject<Env> {
     // A restart during maintenance is expected. Anything else waits, and goes out if it is still true.
     if (muted > now && kind === "restart") return;
     const at = Math.max(now + (more.wait ?? 0), muted);
-    let queued = false;
-    for (const c of this.sql.exec<ChannelRow>("SELECT * FROM channels").toArray()) {
+    const channels = this.sql.exec<ChannelRow>("SELECT * FROM channels").toArray().filter((c) => {
       const agents = JSON.parse(c.agents) as string[];
-      if (!(JSON.parse(c.kinds) as string[]).includes(kind) || (agents.length && !agents.includes(agent.id))) continue;
-      this.sql.exec("INSERT INTO deliveries VALUES (?, ?, 0, ?)", id, c.id, at);
-      queued = true;
+      return (JSON.parse(c.kinds) as string[]).includes(kind) && (!agents.length || agents.includes(agent.id));
+    });
+    if (!channels.length) return;
+    // The first step is the first one that wants this alert, whatever its wait says.
+    const first = Math.min(...channels.map((c) => c.wait)), before = this.toldBefore(kind, agent.id, more.issue);
+    for (const c of channels) {
+      // Later steps are for what needs someone. That it is over goes only to those who heard about it.
+      const later = c.wait > first, delay = later && !before.has(c.id) ? (c.wait - first) * 60_000 : 0;
+      if (later && !before.has(c.id) && kind !== "issue" && kind !== "offline") continue;
+      this.sql.exec("INSERT INTO deliveries (alert_id, channel_id, tries, next_at, delay) VALUES (?, ?, 0, ?, ?)", id, c.id, at + delay, delay);
     }
-    if (queued) this.ctx.waitUntil(this.schedule(at));
+    this.ctx.waitUntil(this.schedule(at));
+  }
+
+  /** The channels that heard about a problem, when this alert says that it is over. */
+  private toldBefore(kind: Kind, agent: string, issue?: number): Set<number> {
+    const rows = kind === "resolved" && issue
+      ? this.sql.exec<{ id: number }>("SELECT DISTINCT t.channel_id AS id FROM told t JOIN alerts a ON a.id = t.alert_id WHERE a.issue_id = ? AND a.kind = 'issue'", issue)
+      : kind === "online"
+        ? this.sql.exec<{ id: number }>("SELECT channel_id AS id FROM told WHERE alert_id = (SELECT MAX(id) FROM alerts WHERE agent_id = ? AND kind = 'offline')", agent) : null;
+    return new Set(rows?.toArray().map((r) => r.id));
+  }
+
+  /** Someone saw it, so the later steps don't need to hear about it. */
+  private reacted(issue: number): void {
+    this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND delay > 0 AND alert_id IN (SELECT id FROM alerts WHERE issue_id = ?)", issue);
+  }
+
+  /** Takes back what was not sent yet. True if that means that nobody ever heard about it. */
+  private takeBack(alerts: number[]): boolean {
+    let unsent = false, heard = false;
+    for (const id of alerts) {
+      unsent = this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id = ?", id).rowsWritten > 0 || unsent;
+      heard ||= this.sql.exec("SELECT 1 FROM told WHERE alert_id = ?1 UNION ALL SELECT 1 FROM deliveries WHERE alert_id = ?1", id).toArray().length > 0;
+    }
+    return unsent && !heard;
+  }
+
+  private alertIds(where: string, ...values: (string | number)[]): number[] {
+    return this.sql.exec<{ id: number }>(`SELECT id FROM alerts WHERE ${where}`, ...values).toArray().map((a) => a.id);
   }
 
   private async deliver(): Promise<void> {
-    type Due = { alert_id: number; channel_id: number; tries: number };
+    type Due = { alert_id: number; channel_id: number; tries: number; delay: number };
     for (const d of this.sql.exec<Due>("SELECT * FROM deliveries WHERE next_at <= ? ORDER BY alert_id LIMIT 20", Date.now()).toArray()) {
       const channel = this.channel(d.channel_id);
       const a = this.sql.exec<{ at: number; kind: Kind; agent_id: string; issue_id: number | null; agent_name: string; title: string; detail: string; explanation: string | null }>(
@@ -619,11 +661,18 @@ export class Hub extends DurableObject<Env> {
       // Booked before sending: 1, 4, 9 and more minutes later, in case this try gets lost.
       this.sql.exec("UPDATE deliveries SET tries = tries + 1, next_at = ? WHERE alert_id = ? AND channel_id = ?",
         Date.now() + (d.tries + 1) ** 2 * 60_000, d.alert_id, d.channel_id);
+      const heard = () => this.sql.exec("SELECT 1 FROM told WHERE alert_id = ? LIMIT 1", d.alert_id).toArray().length > 0;
+      const why = !d.delay ? "" : heard() ? `Nobody reacted for ${lasts(d.delay / 60_000)}.` : "The first step could not be reached.";
       const error = await this.sendTo(channel, {
-        kind: a.kind, agent: a.agent_name, title: a.title, detail: a.detail, explanation: a.explanation ?? "", at: a.at,
+        kind: a.kind, agent: a.agent_name, title: a.title, detail: [why, a.detail].filter(Boolean).join("\n"), explanation: a.explanation ?? "", at: a.at,
         url: `${channel.page}/#/${a.kind === "approval" ? "" : a.issue_id ? `report/${a.issue_id}` : `agent/${a.agent_id}`}`,
       }, { alert: d.alert_id, issue: a.issue_id });
+      if (!error) this.sql.exec("INSERT OR IGNORE INTO told VALUES (?, ?)", d.alert_id, d.channel_id);
       if (!error || d.tries + 1 >= SEND_TRIES) drop();
+      if (error && !heard() && !this.sql.exec("SELECT 1 FROM deliveries WHERE alert_id = ? AND tries = 0 AND delay <= ?", d.alert_id, d.delay).toArray().length) {
+        // This step reached nobody, so the next one doesn't wait.
+        this.sql.exec("UPDATE deliveries SET next_at = ?1 WHERE alert_id = ?2 AND tries = 0 AND delay = (SELECT MIN(delay) FROM deliveries WHERE alert_id = ?2 AND tries = 0)", Date.now(), d.alert_id);
+      }
     }
   }
 
@@ -743,6 +792,7 @@ export class Hub extends DurableObject<Env> {
       if (!made.ok) return say(made.error);
       issue = made.id;
     }
+    this.reacted(issue);
     this.belongs(row, e.id, root);
     this.sql.exec("UPDATE talks SET issue_id = ?1, last_at = ?2, closed = 0, asked = ?3, asked_at = ?2 WHERE channel_id = ?4 AND root = ?5", issue, Date.now(), e.id, row.id, root);
     await this.schedule(Date.now() + this.closeAfter);
@@ -932,7 +982,7 @@ export class Hub extends DurableObject<Env> {
         `SELECT i.id, i.agent_id, i.key, a.name AS agent_name, i.title, i.detail, i.explanation, i.count, i.opened_at, i.last_at
          FROM issues i JOIN agents a ON a.id = i.agent_id
          WHERE i.resolved_at IS NULL AND i.dismissed_at IS NULL ORDER BY i.id DESC LIMIT 100`)
-      .toArray().map((i) => ({ ...i, quiet: isQuiet((quiet[i.agent_id] ??= this.quiet(i.agent_id)), i.key) }));
+      .toArray().map((i) => ({ ...i, job: jobOf(i.key), quiet: isQuiet((quiet[i.agent_id] ??= this.quiet(i.agent_id)), i.key) }));
     const events = this.sql
       .exec<{ at: number; actor: string; action: string; agent_name: string }>(
         "SELECT at, actor, action, agent_name FROM events ORDER BY id DESC LIMIT 50")
@@ -946,7 +996,7 @@ export class Hub extends DurableObject<Env> {
     // The stored address or token of a channel never leaves the hub, only the hint does.
     const channels = this.sql.exec<ChannelRow>("SELECT * FROM channels ORDER BY id").toArray().map((c) => ({
       id: c.id, type: c.type, hint: c.hint, kinds: JSON.parse(c.kinds) as string[], agents: JSON.parse(c.agents) as string[],
-      last_error: c.last_error, last_ok_at: c.last_ok_at,
+      last_error: c.last_error, last_ok_at: c.last_ok_at, wait: c.wait,
     }));
     return { now, agents, enrolling, issues, events, alerts, channels };
   }
@@ -1045,7 +1095,7 @@ export class Hub extends DurableObject<Env> {
     if (row.down_at) {
       this.sql.exec("UPDATE agents SET down_at = NULL WHERE id = ?", row.id);
       // Nobody was told that it went silent, so nobody needs to hear that it is back.
-      const quiet = this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND kind = 'offline')", row.id).rowsWritten > 0;
+      const quiet = this.takeBack(this.alertIds("agent_id = ? AND kind = 'offline' AND id IN (SELECT alert_id FROM deliveries)", row.id));
       this.alert("online", row, "Reporting again", `It was silent for about ${Math.max(1, Math.round((Date.now() - row.down_at + this.silentAfter(row)) / 60_000))} minutes.`, { quiet });
     }
   }
@@ -1136,8 +1186,8 @@ export class Hub extends DurableObject<Env> {
       if (over.key.split(":").some((piece) => unsure.includes(piece))) continue;
       this.sql.exec("UPDATE issues SET resolved_at = ? WHERE id = ?", now, over.id);
       // Gone before anyone was told: then nobody needs to hear that it is over either.
-      const unsent = this.sql.exec("DELETE FROM deliveries WHERE tries = 0 AND alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND issue_id = ?)", agent.id, over.id).rowsWritten;
-      if (over.dismissed_at === null) this.alert("resolved", agent, over.title, "This is over.", { issue: over.id, quiet: unsent > 0 || isQuiet(quiet, over.key) });
+      const unsent = this.takeBack(this.alertIds("agent_id = ? AND issue_id = ?", agent.id, over.id));
+      if (over.dismissed_at === null) this.alert("resolved", agent, over.title, "This is over.", { issue: over.id, quiet: unsent || isQuiet(quiet, over.key) });
     }
   }
 
@@ -1402,6 +1452,7 @@ export class Hub extends DurableObject<Env> {
     if (call === null) return refuse("There is not enough AI credit left today. Raise it on the agent's page, or copy the case for your own AI.");
     if (text) this.say(id, row.id, "owner", actor, text);
     this.sql.exec("UPDATE issues SET asking_at = ? WHERE id = ?", now, id);
+    this.reacted(id);
     this.sql.exec("DELETE FROM looks WHERE issue_id = ?", id);
     if (looks) this.sql.exec("INSERT INTO looks VALUES (?, ?, ?, ?, 0, 0, 0, ?, '[]', '[]', '[]')", id, row.id, now, now, JSON.stringify({ ...q, model, checks, turns: [] }));
     return { ok: true as const, call, model, checks, ...q };
@@ -1582,6 +1633,7 @@ export class Hub extends DurableObject<Env> {
 
   async threadCheck(id: number, what: string, actor: string) {
     const issue = this.issue(id);
+    if (issue) this.reacted(id);
     return issue ? this.runCheck(issue.agent_id, what, actor, id) : { ok: false as const, error: "This report is gone." };
   }
 
@@ -1590,6 +1642,7 @@ export class Hub extends DurableObject<Env> {
     const issue = this.issue(id);
     if (!issue) return "This report is gone.";
     if (!(OUTCOMES as readonly string[]).includes(outcome)) return "Unknown outcome.";
+    this.reacted(id);
     this.sql.exec("UPDATE issues SET outcome = ?, outcome_note = ? WHERE id = ?", outcome, note, id);
     if (outcome !== "fixed" && issue.resolved_at === null && issue.dismissed_at === null) await this.dismissIssue(id, actor);
     this.log(actor, "issue.outcome", this.agent(issue.agent_id)?.name ?? "");
@@ -1682,6 +1735,7 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
     this.sql.exec("DELETE FROM talks WHERE last_at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM talk_messages WHERE NOT EXISTS (SELECT 1 FROM talks t WHERE t.channel_id = talk_messages.channel_id AND t.root = talk_messages.root)");
+    this.sql.exec("DELETE FROM told WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE id = told.alert_id)");
     this.sql.exec("DELETE FROM paid_lookups WHERE at < ?", now - 2 * DAY_MS);
     this.sql.exec("DELETE FROM alerts WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM calls WHERE at < ?", now - 90 * DAY_MS);
