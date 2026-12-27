@@ -180,7 +180,7 @@ to some agents and some types.
 |---|---|
 | Slack app, with replies | your own Slack app: [step by step](slack.md). You can answer alerts and ask the AI in their threads |
 | Slack webhook, one way | an app with an incoming webhook |
-| Telegram | a bot from @BotFather, and the chat's number |
+| Telegram | your own bot: [step by step](telegram.md). You can answer alerts and ask the AI there |
 | Email | Cloudflare Email Service: add the sender's domain and verify the receiving address. That is free. |
 | Webhook | an https address |
 
@@ -283,7 +283,8 @@ unless you keep less. Notes stay until you delete them or their agent.
   copy of the database alone opens nothing. If you replace that key, add the channels again. Tokens from before there was a
   key are encrypted by themselves within minutes, but Cloudflare can restore a database to any point in the last 30
   days, so replace a token if that matters to you.
-- **Slack:** a request must have Slack's signature, and only the people you list can do anything. See [slack.md](slack.md#security).
+- **Slack and Telegram:** a request must have Slack's signature or the secret that Telegram was given, and only the people
+  you list can do anything. See [Slack](slack.md#security) and [Telegram](telegram.md#security).
 - **Logs:** common secrets are removed before a line leaves the machine. That can't catch everything, so allow only
   logs you would share. The model gets no tools, so hostile log text can at worst cause a wrong explanation.
 - **Websites:** the agent checks the address it really connects to, also after a redirect, so the hub can't use it to

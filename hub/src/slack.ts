@@ -1,13 +1,13 @@
 import type { Env } from "./auth";
 import { hex } from "./crypto";
+import { cut, type Heard, type Line } from "./talk";
 import { OUTCOMES } from "./threads";
 
 // The Slack app: unlike an incoming webhook, it can post in threads, add emoji and hear replies.
 // docs/slack.md explains how to make one.
 
-export type SlackEvent = { type: string; channel: string; user: string; text: string; ts: string; thread_ts?: string };
-export const EYES = "eyes", CLOSED = "no_bell", OVER = "white_check_mark", NOT_YOU = "no_entry";
-const MAX_TEXT = 3500; // Slack cuts longer messages in ways that are hard to read
+type SlackEvent = { type: string; channel: string; user: string; text: string; ts: string; thread_ts?: string };
+const EMOJI = { seen: "eyes", closed: "no_bell", over: "white_check_mark", stranger: "no_entry" };
 
 /** What Slack's error codes mean here, in words that say what to do. */
 const ERRORS: Record<string, string> = {
@@ -21,9 +21,21 @@ const ERRORS: Record<string, string> = {
 };
 
 /** Slack must not turn text into links, or ping people. */
-export const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-export const cut = (text: string, max = MAX_TEXT) => (text.length > max ? `${text.slice(0, max)}\n[shortened. The rest is on the page.]` : text);
-export const block = (text: string) => `\`\`\`\n${escape(cut(text).replaceAll("```", "'''"))}\n\`\`\``;
+const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+export function slackLine(env: Env, config: Record<string, string>): Line {
+  return {
+    name: "slack",
+    escape,
+    code: (text) => `\`${escape(text.replaceAll("`", "'"))}\``,
+    block: (text) => `\`\`\`\n${escape(cut(text).replaceAll("```", "'''"))}\n\`\`\``,
+    async post(text, root) {
+      const { error, data } = await slack(env, config.token!, "chat.postMessage", { channel: config.channel, text, unfurl_links: false, unfurl_media: false, ...(root && { thread_ts: root }) });
+      return { error, id: typeof data.ts === "string" ? data.ts : "" };
+    },
+    react: (id, mark, remove) => slack(env, config.token!, remove ? "reactions.remove" : "reactions.add", { channel: config.channel, timestamp: id, name: EMOJI[mark] }),
+  };
+}
 
 export type SlackAnswer = { error: string | null; code: string; data: Record<string, unknown> };
 
@@ -73,11 +85,15 @@ export function readEvent(raw: string): SlackEvent | null {
 }
 
 /** What the person typed: without the bot's name, and with Slack's own marks undone. */
-export function plainText(text: string, bot: string): string {
+function plainText(text: string, bot: string): string {
   return text.replaceAll(`<@${bot}>`, " ")
     .replace(/<((?:https?|mailto):[^|>]+)(?:\|[^>]*)?>/g, "$1").replace(/<[#@!][^|>]*\|([^>]*)>/g, "$1")
     .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&").replace(/[ \t]+/g, " ").trim();
 }
+
+/** The same message for every chat app. */
+export const heardInSlack = (e: SlackEvent, bot: string): Heard =>
+  ({ id: e.ts, user: e.user, text: plainText(e.text, bot), root: e.thread_ts ?? e.ts, toMe: !!bot && e.text.includes(`<@${bot}>`), direct: false, fresh: false });
 
 export type Command =
   | { do: "help" } | { do: "mute"; minutes: number } | { do: "check"; what: string }

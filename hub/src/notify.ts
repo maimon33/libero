@@ -45,7 +45,11 @@ export function parseChannel(body: Record<string, unknown>, dev: boolean): { cha
       const token = text("token"), chat = text("chat");
       if (!/^\d{5,20}:[A-Za-z0-9_-]{30,60}$/.test(token)) return "That is not a Telegram bot token.";
       if (!/^(-?\d{3,20}|@[A-Za-z0-9_]{4,40})$/.test(chat)) return "The chat must be a number, or a channel name such as @alerts.";
-      return { channel: { type: "telegram", config: { token, chat } }, hint: `chat ${chat}` };
+      const users = [...new Set(text("users").split(/[\s,]+/).filter(Boolean))];
+      if (users.length > 20 || users.some((u) => !/^\d{3,20}$/.test(u))) return "Each person who may answer is a number, 20 at most. Leave it empty if nobody should.";
+      if (users.length && chat.startsWith("@")) return "Nobody can answer in a public channel. Use a group or a private chat, by its number, or list no people.";
+      const people = users.length ? `, ${users.length} ${users.length === 1 ? "person" : "people"}` : "";
+      return { channel: { type: "telegram", config: { token, chat, ...(users.length && { users: users.join(",") }) } }, hint: `chat ${chat}${people}` };
     }
     case "email": {
       const from = text("from"), to = text("to");

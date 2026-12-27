@@ -9,7 +9,7 @@ something that matters. It signs a report to your hub and stops. It only reads.
 | Security | every hour | the same kind of problems if they are there already: root without MFA, users without MFA, old access keys, public buckets and databases, open ports, no trail |
 | Costs | once a day | a day that costs much more than usual, a month over budget, and what each service costs |
 | Resources | every 6 hours | unused disks and IP addresses, databases without backups, certificates about to end |
-| Questions | when you ask, on a report's page or [in Slack](slack.md) | nothing by itself. The AI looks up what it needs to answer you |
+| Questions | when you ask, on a report's page, in [Slack](slack.md) or in [Telegram](telegram.md) | nothing by itself. The AI looks up what it needs to answer you |
 
 ## Install
 
@@ -71,7 +71,7 @@ Ask "why did costs jump yesterday?" and the AI looks it up in your account. To t
 
 1. On the agent's page, press **?** next to **AWS questions**, and run the line in CloudShell or with the AWS CLI.
 2. Tick **AWS questions** and save. The agent also needs an AI model and a daily credit.
-3. Ask on the page of any report or alert, in its [Slack](slack.md) thread, or by mentioning the bot.
+3. Ask on the page of any report or alert, in its [Slack](slack.md) thread or [Telegram](telegram.md) chat, or by asking the bot something new.
 
 | It can look up | Not |
 |---|---|
@@ -120,7 +120,7 @@ For one account, at the prices of December 2026. Check yours after the first mon
 - **No data.** It never reads what is in buckets, databases or secrets. It asks whether a bucket is public, not what is
   in it. See [`aws/libero.yaml`](../aws/libero.yaml) for every right.
 - **What it may write:** its own two keys in Parameter Store and its own log.
-- **Questions** give the AI figures and names from your account, and those go to the model and, if you ask there, to Slack.
+- **Questions** give the AI figures and names from your account, and those go to the model and, if you ask there, to Slack or Telegram.
   The AI can only name a lookup from the list above. The function checks each value again before it uses it.
 - **Nothing to attack.** The function has no address on the internet. Each report is signed, tied to the time and works
   once.

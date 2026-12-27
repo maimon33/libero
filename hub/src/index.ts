@@ -4,6 +4,7 @@ import { lookupCall, modelCall, signedCall, threadCall } from "./gateway";
 import { MODELS } from "./models";
 import { LATEST } from "./version";
 import { parseChannel } from "./notify";
+import { findChats } from "./telegram";
 import page from "./page.html";
 
 export { Hub } from "./hub";
@@ -69,6 +70,14 @@ export default {
       return known ? json({ ok: true }) : json({ error: "bad signature" }, 401);
     }
 
+    // Telegram's messages. It repeats a secret that only it and the hub know.
+    if (url.pathname === "/agent/telegram" && request.method === "POST") {
+      const length = Number(request.headers.get("Content-Length") ?? NaN);
+      if (!(length > 0 && length <= MAX_REPORT)) return json({ error: "bad size" }, 413);
+      const known = await hub.telegramUpdate(request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "", await request.text());
+      return known ? json({ ok: true }) : json({ error: "bad secret" }, 401);
+    }
+
     // The agents' own address has no login page in front of it, so nothing else exists there.
     if (url.hostname.endsWith(".workers.dev") || url.origin === env.AGENT_URL) return json({ error: "not found" }, 404);
 
@@ -132,6 +141,10 @@ export default {
       const note = url.pathname.match(/^\/api\/notes\/(\d{1,15})\/delete$/);
       if (note) return done(await hub.deleteNote(Number(note[1]), admin));
 
+      if (url.pathname === "/api/telegram/find") {
+        const found = await findChats(env, str(body.token).trim());
+        return found.error === null ? json({ chats: found.chats }) : json({ error: found.error }, 409);
+      }
       if (url.pathname === "/api/channels") {
         const parsed = parseChannel(body, env.DEV_ADMIN === "1");
         if (typeof parsed === "string") return json({ error: parsed }, 400);
