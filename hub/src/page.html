@@ -154,14 +154,14 @@ const TARGETS = {
   aws: { label: "AWS account (Lambda)", note: "It asks for the region, shows the account, and asks before it makes anything. The fingerprint is printed at the end.", command: (hub, code) => awsLine(hub, code) },
   k8s: { label: "Kubernetes", note: "Run it where kubectl works. It shows the cluster's name and asks before it installs.", command: (hub, code) => `curl -fsSL ${RAW}install-k8s.sh | sh -s -- ${hub} ${code}` },
 };
-const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor", "aws-live": "AWS live alerts", "aws-security": "AWS security", "aws-costs": "AWS costs", "aws-resources": "AWS resources" };
+const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor", "aws-live": "AWS live alerts", "aws-security": "AWS security", "aws-costs": "AWS costs", "aws-resources": "AWS resources", "aws-ask": "AWS questions" };
 const isAws = (a) => a.status?.platform === "aws";
 const jobNames = (a) => a.assignment.jobs.map((j) => JOBS[j.job]).join(", ") || "No job yet";
 const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of", logs: "Last logs of" };
 const checkName = (what) => { const i = what.indexOf(":"); return i < 0 ? CHECKS[what] || what : `${CHECKS[what.slice(0, i)] || what.slice(0, i)} ${what.slice(i + 1)}`; };
 const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up", restart: "Machine restarted", outdated: "Agent out of date" };
 const ALL_KINDS = { ...KINDS, activity: "Normal activity" }; // the last one is never sent
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "asked for a full run of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "issue.outcome": "closed a report of", "note.added": "added a note about", "note.deleted": "deleted a note about", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "asked for a full run of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "issue.outcome": "closed a report of", "note.added": "added a note about", "note.deleted": "deleted a note about", "wake.set": "sent the wake-up key of", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -434,6 +434,7 @@ const NEEDS = {
   "aws-security": "Reads security settings only: users and their MFA, security groups, whether buckets are public, trails, databases and GuardDuty findings. It can't read your data. Runs every hour.",
   "aws-costs": "Reads your spending from Cost Explorer once a day. That takes two requests, and AWS charges $0.01 for each request, so about $0.60 a month.",
   "aws-resources": "Lists disks, IP addresses, databases and certificates. Runs every 6 hours.",
+  "aws-ask": "When you ask the AI something here or in Slack, it can look up costs, EC2, RDS and ECS, metrics, alarms, and who changed what. It only reads, and never what is stored in the account. The command also makes a key that lets the hub wake the function, and that can do nothing else. AWS charges $0.01 for each cost lookup.",
 };
 
 // ---- An AWS account ----
@@ -451,7 +452,7 @@ function drawAws(a) {
   const ran = (job) => (a.runs?.[job] ? ago(last.now - a.runs[job]) : "not yet");
   $("a-facts").replaceChildren(el("h2", "Agent"), box("card facts", fact("Birthday", `${date(a.created_at)} (${span((last.now - a.created_at) / 1000)} old)`), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"), fact("Home region", st.region || "–"), fact("Regions checked", st.regions ?? "–"),
     fact("Version", st.version || "–"), fact("Wakes up every", st.every_s ? plural(st.every_s / 60, "minute") : "–"), fact("Last run took", st.run_ms == null ? "–" : (st.run_ms / 1000).toFixed(1) + "s"),
-    ...plan.jobs.filter((j) => j.job !== "aws-live").map((j) => fact(JOBS[j.job] + " ran", ran(j.job))), box("", el("div", "Fingerprint", "dim small"), print)));
+    ...plan.jobs.filter((j) => j.job !== "aws-live" && j.job !== "aws-ask").map((j) => fact(JOBS[j.job] + " ran", ran(j.job))), plan.jobs.some((j) => j.job === "aws-ask") && fact("Wake-up", a.wake.error || (!a.wake.ready ? "waiting for its key, until the next run" : a.wake.at ? `worked ${ago(last.now - a.wake.at)}` : "ready")), box("", el("div", "Fingerprint", "dim small"), print)));
   $("a-checks").replaceChildren();
   if (!plan.jobs.some((j) => j.job === "aws-costs")) return $("a-history").replaceChildren();
   if (!c) return $("a-history").replaceChildren(el("h2", "Costs"), el("p", "Not read yet.", "dim"));
@@ -594,7 +595,7 @@ async function drawReport(id) {
 }
 /** Drawn again only when something was said, so that nobody loses their place or a button under the pointer. */
 function drawTalk() {
-  const r = report, wait = thinking || r.busy, key = JSON.stringify([r.said.length, r.explanation, r.waiting, wait, r.model, r.checks]);
+  const r = report, wait = thinking || r.busy, key = JSON.stringify([r.said.length, r.explanation, r.waiting, r.looking, wait, r.model, r.checks]);
   if ($("r-talk").dataset.key === key) return; $("r-talk").dataset.key = key;
   const says = (cls, who, at, ...body) => box("card say " + cls, box("row dim small", el("span", who, "grow"), at && el("span", date(at))), ...body);
   const out = r.explanation ? [says("ai", "AI, first look", 0, el("p", r.explanation))] : [];
@@ -607,13 +608,16 @@ function drawTalk() {
     out.push(says(m.kind, { owner: m.actor, ai: "AI", error: "Error" }[m.kind], m.at, el("p", m.text, m.kind === "error" ? "offline" : ""), acts.length && box("row", ...acts)));
   });
   for (const c of r.waiting) out.push(says("", "Check", c.at, el("p", `${checkName(c.what)}: ${c.state === "waiting" ? "waiting for the agent…" : "no answer"}`, "dim")));
-  if (wait) out.push(says("ai", "AI", 0, el("p", "Thinking…", "dim")));
+  if (wait) out.push(says("ai", "AI", 0, el("p", r.looking.length ? `Looking in AWS: ${r.looking.join("; ")}…` : "Thinking…", "dim")));
   $("r-talk").replaceChildren(...(out.length ? out : [el("p", "Nothing was said yet.", "dim")]));
 }
 async function ask(text) {
   const id = route().id, wait = call(`/api/reports/${id}/ask`, { text }); thinking = true; drawTalk(); setTimeout(() => drawReport(id), 500);
   let ok = true; try { await wait; fail(""); } catch (e) { ok = false; fail(e.message); } finally { thinking = false; }
-  await drawReport(id); if (report) drawTalk(); return ok;
+  await drawReport(id); if (report) drawTalk();
+  // An answer that needs the agent in AWS comes later.
+  for (let i = 0; i < 90 && route().id === id && report?.busy; i++) { await new Promise((go) => setTimeout(go, 1500)); if (route().id === id) await drawReport(id); }
+  return ok;
 }
 /** With `then`, the AI asked for this check, so it also gets to see the answer. */
 async function check(what, then) {
@@ -627,7 +631,7 @@ function buildReportForms(id) {
   const send = button("Ask the AI", async () => { const t = text.value.trim(); if (!t) return text.focus(); send.disabled = true; text.value = ""; if (!(await ask(t))) text.value ||= t; send.disabled = false; }, "primary");
   text.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send.click(); };
   const none = el("p", null, "dim"); none.append(r.agent_live ? "The AI is off for this agent. " : "This agent is gone, so the AI can't be asked here. ", r.agent_live ? link("#/agent/" + r.agent_id, "Choose a model and a credit") : "", r.agent_live ? ", or use Copy for AI at the top." : "Copy for AI still works.");
-  const talk = box("card", ...(r.model ? [text, box("row", send, el("span", "It sees this page and your notes. It can't change anything.", "dim small"))] : [none]), r.checks.length ? box("row", el("span", "Run a check:", "small dim"), ...r.checks.map((c) => button(checkName(c), () => check(c, false)))) : "");
+  const talk = box("card", ...(r.model ? [text, box("row", send, el("span", r.looks ? "It sees this page and your notes, and can look things up in AWS. It can't change anything." : "It sees this page and your notes. It can't change anything.", "dim small"))] : [none]), r.checks.length ? box("row", el("span", "Run a check:", "small dim"), ...r.checks.map((c) => button(checkName(c), () => check(c, false)))) : "");
   talk.style.marginTop = "12px"; if (r.checks.length) talk.lastChild.style.marginTop = "14px"; $("r-ask").replaceChildren(talk);
   const note = input(r.outcome_note); note.maxLength = 300; note.placeholder = "Replaced by shop-new";
   const how = (o, t) => { const b = button(t, async () => { if (await act(`/api/reports/${id}/outcome`, { outcome: o, note: note.value })) for (const x of all) x.setAttribute("aria-pressed", x === b); }); b.setAttribute("aria-pressed", r.outcome === o); return b; };
@@ -648,7 +652,7 @@ function buildAgent(id) {
   const budget = input(plan.daily_budget_usd || 0.25, "number");
   const f = { disk: input(o.disk_pct ?? 90, "number"), mem: input(o.mem_pct ?? 90, "number"), load: input(o.load_per_cpu ?? 2, "number"),
     files: area(o.files), units: area(o.units), patterns: area(o.patterns), containers: area(o.containers), namespaces: area(o.namespaces), urls: area(o.urls), cert: input(opt.websites?.cert_days ?? 14, "number"),
-    keyDays: input(o.key_days ?? 180, "number"), jumpPct: input(o.jump_pct ?? 50, "number"), jumpUsd: input(o.jump_usd ?? 5, "number"), budget: input(o.budget_usd ?? 0, "number"), awsCert: input(opt["aws-resources"]?.cert_days ?? 21, "number"), regions: area(o.regions), normal: el("input") };
+    keyDays: input(o.key_days ?? 180, "number"), jumpPct: input(o.jump_pct ?? 50, "number"), jumpUsd: input(o.jump_usd ?? 5, "number"), budget: input(o.budget_usd ?? 0, "number"), awsCert: input(opt["aws-resources"]?.cert_days ?? 21, "number"), paid: input(o.paid_a_day ?? 50, "number"), regions: area(o.regions), normal: el("input") };
   f.normal.type = "checkbox"; f.normal.checked = !!o.show_normal; f.normal.style.width = "auto";
   const groups = {
     system: [field("Disk limit, %", f.disk), field("Memory limit, %", f.mem), field("Load limit per CPU", f.load)],
@@ -659,11 +663,12 @@ function buildAgent(id) {
     "aws-security": [field("An access key is old after, days", f.keyDays)],
     "aws-costs": [field("Monthly budget, USD (0: none)", f.budget), field("Warn when a day costs this much more than usual, %", f.jumpPct), field("and at least, USD", f.jumpUsd)],
     "aws-resources": [field("Warn when a certificate ends within, days", f.awsCert)],
+    "aws-ask": [field("Paid cost lookups a day, at $0.01 each", f.paid)],
     "aws-live": [field("Regions you use, one per line. Instances started elsewhere raise an alert. Empty: off", f.regions), field("Also list normal starts and stops on the Alerts page", f.normal)] };
   const collect = { system: () => ({ disk_pct: f.disk.valueAsNumber, mem_pct: f.mem.valueAsNumber, load_per_cpu: f.load.valueAsNumber }),
     logs: () => ({ files: lines(f.files), units: lines(f.units), patterns: lines(f.patterns) }), docker: () => ({ containers: lines(f.containers) }), kubernetes: () => ({ namespaces: lines(f.namespaces) }), websites: () => ({ urls: lines(f.urls), cert_days: f.cert.valueAsNumber }),
-    "aws-security": () => ({ key_days: f.keyDays.valueAsNumber }), "aws-costs": () => ({ budget_usd: f.budget.valueAsNumber, jump_pct: f.jumpPct.valueAsNumber, jump_usd: f.jumpUsd.valueAsNumber }), "aws-resources": () => ({ cert_days: f.awsCert.valueAsNumber }), "aws-live": () => ({ regions: lines(f.regions), show_normal: f.normal.checked ? 1 : 0 }) };
-  const target = targetOf(a), allows = a.status?.allows, fits = { aws: ["aws-live", "aws-security", "aws-costs", "aws-resources"], windows: ["system", "websites"], k8s: ["kubernetes", "websites"], linux: ["system", "websites", "logs", "docker"] }[target];
+    "aws-security": () => ({ key_days: f.keyDays.valueAsNumber }), "aws-costs": () => ({ budget_usd: f.budget.valueAsNumber, jump_pct: f.jumpPct.valueAsNumber, jump_usd: f.jumpUsd.valueAsNumber }), "aws-ask": () => ({ paid_a_day: f.paid.valueAsNumber }), "aws-resources": () => ({ cert_days: f.awsCert.valueAsNumber }), "aws-live": () => ({ regions: lines(f.regions), show_normal: f.normal.checked ? 1 : 0 }) };
+  const target = targetOf(a), allows = a.status?.allows, fits = { aws: ["aws-live", "aws-security", "aws-costs", "aws-resources", "aws-ask"], windows: ["system", "websites"], k8s: ["kubernetes", "websites"], linux: ["system", "websites", "logs", "docker"] }[target];
   const host = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
   const allowArgs = { logs: () => { const args = [...lines(f.units).flatMap((u) => ["--unit", u]), ...lines(f.files).flatMap((p) => ["--file", p])]; return args.length ? ["logs", ...args] : null; },
     websites: () => ["websites", ...[...new Set(lines(f.urls).map(host).filter(Boolean))].flatMap((h) => ["--site", h])] };

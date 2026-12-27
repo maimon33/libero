@@ -9,6 +9,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "aws4fetch": "^1.0.20",
     "jose": "^6.3.1"
   },
   "devDependencies": {

@@ -65,15 +65,40 @@ export async function threadCall(env: Env, hub: ThreadHub, id: number, text: str
   if (!env.ANTHROPIC_API_KEY) return "No model provider is set up. Copy the case for your own AI instead.";
   const q = await hub.ask(id, text, admin);
   if (!q.ok) return q.error;
-  const out = await provider(env, hub, q.call, q);
-  await hub.answered(id, q.model, q.checks, typeof out === "string" ? null : out.content);
+  await converse(env, hub, { ...q, issue: id });
   return null;
 }
 
-type Answer = { content: { type: string; text?: string; name?: string; input?: Record<string, string> }[]; usage: { input_tokens: number; output_tokens: number } };
+/** Asks the model until it has an answer, or until it wants something that only the agent in AWS can look up. */
+async function converse(env: Env, hub: ThreadHub, first: Question, awake = false): Promise<void> {
+  for (let q: Question | null = first; q;) {
+    const out: Answer | "refused" | "lost" = await provider(env, hub, q.call, q);
+    q = await hub.answered(q.issue, q.model, q.checks, typeof out === "string" ? null : out.content, awake);
+  }
+}
+
+/**
+ * The agent in AWS brings what it looked up, and gets what the AI wants to see next. It stays on the line while the
+ * model thinks, so one wake-up is enough for a whole question.
+ */
+export async function lookupCall(request: Request, env: Env, hub: DurableObjectStub<Hub>, max: number): Promise<Response> {
+  const reply = (body: unknown, status: number) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  const signed = await signedCall(request, max);
+  if (!signed) return reply({ error: "bad size" }, 413);
+  const r = await hub.lookedUp(signed.call, signed.text);
+  if (!r.ok) return reply({ error: r.error }, r.status);
+  for (const q of r.next) await converse(env, hub as unknown as ThreadHub, q, true);
+  return reply({ v: 1, lookups: await hub.wanted(signed.call.agentId) }, 200);
+}
+
+export type Block = { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown> };
+export type Turn = { role: "user" | "assistant"; content: string | object[] };
+/** `last` means that the model has to answer now, without looking further. */
+export type Question = { issue: number; call: number; model: string; system: string; prompt: string; tools?: object[]; checks: string[]; turns?: Turn[]; last?: boolean };
+type Answer = { content: Block[]; usage: { input_tokens: number; output_tokens: number } };
 
 /** Calls the model and books what it cost. */
-async function provider(env: Env, hub: Pick<ThreadHub, "finishCall">, call: number, q: { model: string; system: string; prompt: string; tools?: object[] }): Promise<Answer | "refused" | "lost"> {
+async function provider(env: Env, hub: Pick<ThreadHub, "finishCall">, call: number, q: { model: string; system: string; prompt: string; tools?: object[]; turns?: Turn[]; last?: boolean }): Promise<Answer | "refused" | "lost"> {
   const started = Date.now();
   try {
     const res = await fetch(`${env.ANTHROPIC_BASE_URL || "https://api.anthropic.com"}/v1/messages`, {
@@ -85,8 +110,9 @@ async function provider(env: Env, hub: Pick<ThreadHub, "finishCall">, call: numb
         max_tokens: MAX_OUTPUT_TOKENS,
         output_config: { effort: "low" },
         system: q.system,
-        messages: [{ role: "user", content: q.prompt }],
+        messages: [{ role: "user", content: q.prompt }, ...(q.turns ?? [])],
         ...(q.tools && { tools: q.tools }),
+        ...(q.last && { tool_choice: { type: "none" } }),
       }),
       signal: AbortSignal.timeout(60_000),
     });

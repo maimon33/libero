@@ -1,9 +1,10 @@
 // The Libero agent for an AWS account. It wakes up on a schedule and for events, reports to the hub and stops.
 // It only reads. Its IAM role decides what it can see, and the hub can't change that.
 import { EC2Client, DescribeRegionsCommand } from "@aws-sdk/client-ec2";
-import { askModel, enroll, fingerprint, forget, identity, Refused, report } from "./hub.mjs";
+import { askModel, dropWake, enroll, fingerprint, forget, identity, lookups, offerWake, Refused, report, saveWake } from "./hub.mjs";
 import costs from "./costs.mjs";
 import { judge } from "./live.mjs";
+import { lookUp, PAID } from "./lookups.mjs";
 import resources from "./resources.mjs";
 import security from "./security.mjs";
 
@@ -16,7 +17,8 @@ export async function handler(event, context) {
   if (event.RequestType) return stack(event, context);
   try {
     const account = context.invokedFunctionArn.split(":")[4];
-    await (event.libero === "schedule" ? wakeUp(account, context) : live(event, account));
+    if (event.libero === "wake") await answer(context);
+    else await (event.libero === "schedule" ? wakeUp(account, context) : live(event, account));
   } catch (e) {
     // Nothing to do until someone acts on the page, so AWS should not try again.
     if (e instanceof Refused && e.status === 423) return console.log("Waiting for approval on the page.");
@@ -33,6 +35,11 @@ const status = (account, more) => ({
 async function wakeUp(account, context) {
   const started = Date.now();
   const plan = await report({ plan: true });
+  if (ALLOWED.includes("aws-ask")) {
+    await offerWake(plan.wake_key).catch((e) => console.log("the wake-up key:", e.message));
+    // Normally the hub wakes this function for a question. This is for when that didn't work.
+    if (plan.lookups) await answer(context).catch((e) => console.log("lookups:", e.message));
+  }
   const refused = plan.jobs.filter((j) => !ALLOWED.includes(j.job)).map((j) => `refused: the IAM role does not allow ${j.job}`);
   // A minute of slack, because the schedule is not exact.
   const due = plan.jobs.filter((j) => ALLOWED.includes(j.job) && EVERY[j.job] && started - j.last_run >= EVERY[j.job] - 60_000);
@@ -63,6 +70,20 @@ async function wakeUp(account, context) {
   await explain(next.explain, context);
 }
 
+/** Looks up what the AI wants to know, and stays until it has its answer. */
+async function answer(context) {
+  if (!ALLOWED.includes("aws-ask")) return;
+  let results = [], paid = 0;
+  do {
+    const wanted = await lookups(results);
+    results = await Promise.all(wanted.map((l) => {
+      // The hub counts too. This holds even if someone took it over.
+      if (PAID.includes(l.name) && ++paid > 10) return { id: l.id, ok: false, output: "Not possible: too many paid lookups in one run." };
+      return lookUp(l);
+    }));
+  } while (results.length && context.getRemainingTimeInMillis() > 110_000);
+}
+
 async function live(event, account) {
   if (!ALLOWED.includes("aws-live")) return;
   const plan = await report({ plan: true });
@@ -91,7 +112,14 @@ async function stack(event, context) {
   let answer;
   try {
     let id;
-    if (RequestType === "Delete") await forget();
+    if (p.Kind === "wake") {
+      if (RequestType === "Delete") await dropWake();
+      else {
+        await saveWake({ id: p.KeyId, secret: p.KeySecret, region: REGION, bus: p.Bus });
+        // An agent that isn't approved yet sends it with its first run.
+        await offerWake(null).catch((e) => console.log("the hub gets the wake-up key later:", e.message));
+      }
+    } else if (RequestType === "Delete") await forget();
     // A new code makes a new identity. Without one, the agent stays who it is.
     else if (RequestType === "Create" || (p.Code && p.Code !== old?.Code)) id = await enroll(p.Hub, p.Code);
     else id = await identity();
@@ -102,7 +130,7 @@ async function stack(event, context) {
     answer = RequestType === "Delete" ? { Status: "SUCCESS" } : { Status: "FAILED", Reason: e.message };
   }
   const body = JSON.stringify({
-    ...answer, PhysicalResourceId: event.PhysicalResourceId ?? "libero-identity",
+    ...answer, PhysicalResourceId: event.PhysicalResourceId ?? `libero-${p.Kind ?? "identity"}`,
     StackId: event.StackId, RequestId: event.RequestId, LogicalResourceId: event.LogicalResourceId,
   });
   const res = await fetch(event.ResponseURL, { method: "PUT", body, headers: { "Content-Type": "" } });

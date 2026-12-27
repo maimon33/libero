@@ -21,6 +21,8 @@ export interface Env {
   /** For tests. */
   TEST_CLOSE_AFTER_MS?: string;
   /** For tests. */
+  TEST_AWS_URL?: string;
+  /** For tests. */
   ANTHROPIC_BASE_URL?: string;
 }
 

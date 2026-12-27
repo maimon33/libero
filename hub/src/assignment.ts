@@ -1,6 +1,6 @@
 import { MODELS } from "./models";
 
-export type Job = { job: "system" | "logs" | "docker" | "kubernetes" | "websites" | "aws-security" | "aws-costs" | "aws-resources" | "aws-live"; options: Record<string, number | string[]> };
+export type Job = { job: "system" | "logs" | "docker" | "kubernetes" | "websites" | "aws-security" | "aws-costs" | "aws-resources" | "aws-live" | "aws-ask"; options: Record<string, number | string[]> };
 
 /** What an agent is in charge of, and what it may spend. Set on the page, pulled by the agent. */
 export type Assignment = { jobs: Job[]; model: string | null; daily_budget_usd: number };
@@ -92,6 +92,10 @@ function parseJob(name: unknown, options: Record<string, unknown>): Job | string
       const regions = list(options.regions, 40, /^[a-z]{2}(-[a-z]+)+-\d$/), show_normal = number(options.show_normal, 0, 0, 1);
       if (!regions || show_normal === null) return "Regions look like eu-west-1.";
       return { job: name, options: { regions, show_normal } };
+    }
+    case "aws-ask": {
+      const paid_a_day = number(options.paid_a_day, 50, 0, 500);
+      return paid_a_day === null || !Number.isInteger(paid_a_day) ? "Paid lookups a day must be from 0 to 500." : { job: name, options: { paid_a_day } };
     }
     default:
       return "Unknown job.";

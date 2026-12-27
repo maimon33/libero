@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./auth";
 import { jobOf, readAssignment, type Assignment } from "./assignment";
-import { threadCall, type SignedCall } from "./gateway";
+import { threadCall, type Block, type Question, type SignedCall, type Turn } from "./gateway";
+import { brief, isLookup, LOOKUPS, MAX_LOOKUPS, MAX_PAID, MAX_RESULT, MAX_ROUNDS, PAID, readWakeKey, wake, type WakeKey } from "./lookups";
 import { b64url, fingerprint, isKey, sha256, verify } from "./crypto";
 import { cost, MAX_OUTPUT_TOKENS } from "./models";
 import { KINDS, plain, send, type Channel, type Kind, type Message } from "./notify";
@@ -36,6 +37,9 @@ const MAX_SAID = 200; // messages in one thread
 const MAX_NOTES = 50; // for one agent
 const ANSWER_WAIT_MS = 90_000;
 const CLOSE_AFTER_MS = 15 * 60_000; // a Slack thread that nobody wrote in is marked as closed
+const LOOK_WAIT_MS = 15 * 60_000; // if the agent can't be woken, its next scheduled run brings the answer
+const LOOK_AGAIN_MS = 120_000; // when a function that took a lookup didn't bring it back
+const SAME_PAID_MS = 3_600_000; // the same paid lookup is not bought twice in this time
 const MAX_JOB_ISSUES = 50; // for one job in a report
 const MAX_NOTES_PER_HOUR = 100;
 const LIVE = "aws-live:"; // events. They are over when nothing like them happened for a week.
@@ -72,7 +76,16 @@ type AgentRow = {
   keep_days: number | null;
   runs: string | null;
   facts: string | null;
+  wake: string | null;
+  wake_id: string | null;
+  wake_at: number | null;
+  wake_error: string | null;
 };
+
+/** One thing the AI wants to see. */
+type Want = { id: string; name: string; input: unknown; taken_at: number; ok: boolean; output: string | null };
+/** A question that the AI is still looking things up for. `wants` is what it asked for last. */
+type LookRow = { issue_id: number; agent_id: string; at: number; step_at: number; rounds: number; looked: number; paid: number; question: string; wants: string; offers: string; names: string };
 
 /** What the hub keeps for each agent, and about how many bytes a row takes. */
 const STORED = {
@@ -164,6 +177,14 @@ export class Hub extends DurableObject<Env> {
       -- Seen messages, so that nothing is answered twice.
       CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;
     `);
+    this.sql.exec(`
+      -- Questions that are being looked up in AWS, and the paid lookups of the last days.
+      CREATE TABLE IF NOT EXISTS looks (
+        issue_id INTEGER PRIMARY KEY, agent_id TEXT NOT NULL, at INTEGER NOT NULL, step_at INTEGER NOT NULL, rounds INTEGER NOT NULL, looked INTEGER NOT NULL,
+        paid INTEGER NOT NULL, question TEXT NOT NULL, wants TEXT NOT NULL, offers TEXT NOT NULL, names TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS paid_lookups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, at INTEGER NOT NULL, what TEXT NOT NULL, output TEXT);
+    `);
     // Agents table from the first version. Its agents become pending and must enroll again.
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(agents)").toArray().map((c) => c.name);
     if (!columns.includes("box_key")) {
@@ -208,6 +229,9 @@ export class Hub extends DurableObject<Env> {
         CREATE INDEX issues_key ON issues (agent_id, key);
         CREATE TRIGGER messages_gone AFTER DELETE ON issues BEGIN DELETE FROM messages WHERE issue_id = OLD.id; END;
       `);
+    }
+    if (!columns.includes("wake")) {
+      this.sql.exec("ALTER TABLE agents ADD COLUMN wake TEXT; ALTER TABLE agents ADD COLUMN wake_id TEXT; ALTER TABLE agents ADD COLUMN wake_at INTEGER; ALTER TABLE agents ADD COLUMN wake_error TEXT");
     }
     if (!columns.includes("muted_until")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN muted_until INTEGER; ALTER TABLE agents ADD COLUMN told_version TEXT");
@@ -262,8 +286,8 @@ export class Hub extends DurableObject<Env> {
     if (!row) return "No such agent.";
     if (row.revoked_at === null) {
       const now = Date.now();
-      this.sql.exec("UPDATE agents SET revoked_at = ?, assignment = NULL WHERE id = ?", now, id);
-      for (const table of ["secrets", "metrics", "checks", "notes"]) this.sql.exec(`DELETE FROM ${table} WHERE agent_id = ?`, id);
+      this.sql.exec("UPDATE agents SET revoked_at = ?, assignment = NULL, wake = NULL, wake_id = NULL WHERE id = ?", now, id);
+      for (const table of ["secrets", "metrics", "checks", "notes", "looks", "paid_lookups"]) this.sql.exec(`DELETE FROM ${table} WHERE agent_id = ?`, id);
       this.sql.exec("UPDATE issues SET resolved_at = ? WHERE agent_id = ? AND resolved_at IS NULL", now, id);
       this.dropApprovalMessages(id);
       this.log(actor, row.approved_at === null ? "agent.rejected" : "agent.revoked", row.name);
@@ -822,6 +846,7 @@ export class Hub extends DurableObject<Env> {
           keep_days: a.keep_days ?? DEFAULT_KEEP_DAYS,
           muted_until: a.muted_until && a.muted_until > now ? a.muted_until : null,
           old: isOld(status?.version),
+          wake: { ready: !!a.wake, at: a.wake_at, error: a.wake_error },
           assignment_version: a.assignment_version,
           secrets: this.sql
             .exec<{ name: string }>("SELECT name FROM secrets WHERE agent_id = ? ORDER BY name", a.id)
@@ -1073,12 +1098,17 @@ export class Hub extends DurableObject<Env> {
   async report(req: SignedCall, text: string): Promise<{ status: number; body: Record<string, unknown> }> {
     const who = await this.caller("libero-report-v1", req);
     if (!("row" in who)) return { status: who.status, body: { error: who.error } };
+    const msg = parse(text), key = msg?.wake ? readWakeKey(msg.wake) : null;
+    const sealed = key && hasVault(this.env) ? await seal(this.env, `wake:${who.row.id}`, JSON.stringify(key)) : null;
     // No awaits from here on, so nothing is handled twice.
     const now = Date.now();
     if (!this.firstTime(`n:${req.nonce}`, now + 2 * CLOCK_SKEW_MS)) return { status: 401, body: { error: "repeated request" } };
-    const msg = parse(text);
     if (!msg) return { status: 400, body: { error: "bad request" } };
     let row = who.row;
+    if (key && sealed) {
+      this.sql.exec("UPDATE agents SET wake = ?, wake_id = ?, wake_error = NULL WHERE id = ? AND revoked_at IS NULL", sealed, key.id, row.id);
+      this.log(row.name, "wake.set", row.name);
+    }
     const assigned = new Set<string>(readAssignment(row.assignment).jobs.map((j) => j.job));
     const array = (v: unknown, max: number) => (Array.isArray(v) ? v.slice(0, max) : []) as Record<string, unknown>[];
 
@@ -1109,6 +1139,11 @@ export class Hub extends DurableObject<Env> {
     }
 
     row = this.agent(row.id)!;
+    // The right was taken back in AWS, and the key with it.
+    if (msg.status && row.wake_id && !this.allows(row, "aws-ask")) {
+      this.sql.exec("UPDATE agents SET wake = NULL, wake_id = NULL WHERE id = ?", row.id);
+      row = this.agent(row.id)!;
+    }
     const plan = readAssignment(row.assignment);
     const explain = plan.model && msg.plan !== true // that one only asks for its jobs
       ? this.sql.exec<{ id: number; key: string; title: string; detail: string; evidence: string }>(
@@ -1121,6 +1156,7 @@ export class Hub extends DurableObject<Env> {
       body: {
         v: 1,
         jobs: plan.jobs.map((j) => ({ ...j, last_run: runs[j.job] ?? 0 })),
+        wake_key: row.wake_id, lookups: this.sql.exec("SELECT 1 FROM looks WHERE agent_id = ? LIMIT 1", row.id).toArray().length > 0,
         explain: explain.map(({ key, title, detail, evidence }) => ({ key, title, detail, ...(evidence && { evidence: JSON.parse(evidence) as Evidence }) })),
       },
     };
@@ -1258,7 +1294,8 @@ export class Hub extends DurableObject<Env> {
       event: issue.key.startsWith("event:"), outcome: c.outcome, outcome_note: c.outcome_note,
       evidence: c.evidence, snapshot: c.snapshot, before: c.before, earlier: c.earlier, earlier_count: c.earlier_count, said, waiting,
       model: live ? readAssignment(row.assignment).model : null, checks: live ? this.offered(row) : [],
-      busy: now - issue.asking_at < ANSWER_WAIT_MS, text: copyText(c, said, `${page}/#/report/${id}`),
+      looks: live && this.canLook(row), looking: (JSON.parse(this.look(id)?.wants ?? "[]") as Want[]).filter((w) => w.output === null).map((w) => brief(w.name, w.input)),
+      busy: this.busy(issue, now), text: copyText(c, said, `${page}/#/report/${id}`),
     };
   }
 
@@ -1288,30 +1325,187 @@ export class Hub extends DurableObject<Env> {
     if (!row) return refuse("The agent is gone, so there is no AI credit for this.");
     const { model } = readAssignment(row.assignment), said = this.said(id), now = Date.now();
     if (!model) return refuse("Choose an AI model and a daily credit on the agent's page first.");
-    if (now - issue.asking_at < ANSWER_WAIT_MS) return refuse("Wait for the answer first.");
+    if (this.busy(issue, now)) return refuse("Wait for the answer first.");
     if (said.length >= MAX_SAID) return refuse("This thread is full.");
     if (!text && said.at(-1)?.kind !== "check") return refuse("Write a message first.");
-    const checks = this.offered(row);
-    const q = question(this.caseOf(issue, row), text ? [...said, { id: 0, at: now, kind: "owner", actor, text, offers: null }] : said, checks);
+    const checks = this.offered(row), looks = this.canLook(row) ? { tools: LOOKUPS, region: (JSON.parse(row.status!) as Status).region } : undefined;
+    const q = question(this.caseOf(issue, row), text ? [...said, { id: 0, at: now, kind: "owner", actor, text, offers: null }] : said, checks, looks);
     const call = this.reserve(row, `t:${crypto.randomUUID()}`, new TextEncoder().encode(JSON.stringify(q)).length + 1000); // the provider adds some text for the tools
     if (call === null) return refuse("There is not enough AI credit left today. Raise it on the agent's page, or copy the case for your own AI.");
     if (text) this.say(id, row.id, "owner", actor, text);
     this.sql.exec("UPDATE issues SET asking_at = ? WHERE id = ?", now, id);
+    this.sql.exec("DELETE FROM looks WHERE issue_id = ?", id);
+    if (looks) this.sql.exec("INSERT INTO looks VALUES (?, ?, ?, ?, 0, 0, 0, ?, '[]', '[]', '[]')", id, row.id, now, now, JSON.stringify({ ...q, model, checks, turns: [] }));
     return { ok: true as const, call, model, checks, ...q };
   }
 
-  async answered(id: number, model: string, checks: string[], content: Parameters<typeof readAnswer>[0] | null): Promise<void> {
+  /** Whether an answer is on its way. */
+  private busy(issue: IssueRow, now = Date.now()): boolean {
+    const look = this.look(issue.id);
+    return look ? now < this.lookEnds(look) : now - issue.asking_at < ANSWER_WAIT_MS;
+  }
+
+  // ---- Lookups in AWS ----
+
+  private look(issue: number): LookRow | undefined {
+    return this.sql.exec<LookRow>("SELECT * FROM looks WHERE issue_id = ?", issue).toArray()[0];
+  }
+
+  /** While the agent looks, it may take until its next run. While the model thinks, much less. */
+  private lookEnds(look: LookRow): number {
+    return look.step_at + ((JSON.parse(look.wants) as Want[]).some((w) => w.output === null) ? LOOK_WAIT_MS : ANSWER_WAIT_MS);
+  }
+
+  private allows(row: AgentRow, job: string): boolean {
+    return !!row.status && !!(JSON.parse(row.status) as Status).allows?.includes(job);
+  }
+
+  private canLook(row: AgentRow): boolean {
+    return this.allows(row, "aws-ask") && readAssignment(row.assignment).jobs.some((j) => j.job === "aws-ask");
+  }
+
+  /** The AI wants to see something. Checks the limits, and wakes the agent for what is left to look up. */
+  private async lookFor(look: LookRow, content: Block[], awake: boolean): Promise<Question | null> {
+    const row = this.approved(look.agent_id), now = Date.now();
+    if (!row) return null;
+    const limit = Number(readAssignment(row.assignment).jobs.find((j) => j.job === "aws-ask")?.options.paid_a_day ?? 0);
+    const q = JSON.parse(look.question) as Omit<Question, "issue" | "call">, offers = JSON.parse(look.offers) as Block[], names = JSON.parse(look.names) as string[];
+    let { looked, paid } = look;
+    const wants: Want[] = content.filter((b) => b.type === "tool_use").map((b) => {
+      const want: Want = { id: b.id ?? "", name: b.name ?? "", input: b.input ?? {}, taken_at: 0, ok: false, output: null };
+      const say = (output: string, ok = false): Want => ({ ...want, ok, output });
+      if (!isLookup(b.name)) {
+        offers.push(b);
+        return say("The owner sees this with your answer.", true);
+      }
+      if (!this.canLook(row)) return say("Not possible: the owner turned this off.");
+      if (looked >= MAX_LOOKUPS) return say("Not possible: that is enough lookups for one question. Answer with what you have.");
+      if (PAID.includes(b.name)) {
+        const what = `${b.name} ${JSON.stringify(want.input)}`;
+        const same = this.sql.exec<{ output: string }>("SELECT output FROM paid_lookups WHERE agent_id = ? AND what = ? AND at > ? AND output IS NOT NULL ORDER BY id DESC LIMIT 1", row.id, what, now - SAME_PAID_MS).toArray()[0];
+        if (same) return say(same.output, true);
+        const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM paid_lookups WHERE agent_id = ? AND at >= ?", row.id, startOfDay(now)).one();
+        if (paid >= MAX_PAID || n >= limit) return say(`Not possible: the limit for paid cost lookups is reached, ${paid >= MAX_PAID ? "for this question" : "for today"}.`);
+        // Counted before it is used, so that nothing can go over the limit.
+        this.sql.exec("INSERT INTO paid_lookups (agent_id, at, what) VALUES (?, ?, ?)", row.id, now, what);
+        paid++;
+      }
+      looked++;
+      names.push(brief(b.name, want.input));
+      return want;
+    });
+    q.turns!.push({ role: "assistant", content });
+    this.sql.exec("UPDATE looks SET step_at = ?, rounds = rounds + 1, looked = ?, paid = ?, question = ?, wants = ?, offers = ?, names = ? WHERE issue_id = ?",
+      now, looked, paid, JSON.stringify(q), JSON.stringify(wants), JSON.stringify(offers), JSON.stringify(names), look.issue_id);
+    if (wants.every((w) => w.output !== null)) return this.lookOn(look.issue_id);
+    if (!awake) await this.wakeUp(row, look.issue_id);
+    return null;
+  }
+
+  /** Everything was looked up, so the model is next. Null if that is not possible, which the thread then says. */
+  private lookOn(issue: number): Question | null {
+    const look = this.look(issue), row = look && this.approved(look.agent_id);
+    if (!look || !row) return null;
+    const q = JSON.parse(look.question) as Omit<Question, "issue" | "call">, wants = JSON.parse(look.wants) as Want[];
+    const results: Turn = { role: "user", content: wants.map((w) => ({ type: "tool_result", tool_use_id: w.id, content: w.output ?? "", ...(!w.ok && { is_error: true }) })) };
+    q.turns!.push(results);
+    const call = this.reserve(row, `t:${crypto.randomUUID()}`, new TextEncoder().encode(JSON.stringify(q)).length + 1000);
+    if (call === null) {
+      this.finish(issue, "", { error: "There is not enough AI credit left today to finish this answer. Raise it on the agent's page." });
+      return null;
+    }
+    this.sql.exec("UPDATE looks SET step_at = ?, question = ?, wants = '[]' WHERE issue_id = ?", Date.now(), JSON.stringify(q), issue);
+    return { ...q, issue, call, last: look.rounds >= MAX_ROUNDS };
+  }
+
+  private async wakeUp(row: AgentRow, issue: number): Promise<void> {
+    const text = row.wake && (await unseal(this.env, `wake:${row.id}`, row.wake));
+    const error = text ? await wake(this.env, JSON.parse(text) as WakeKey) : hasVault(this.env) ? "The agent has not sent its wake-up key yet." : NO_VAULT;
+    this.sql.exec("UPDATE agents SET wake_at = ?, wake_error = ? WHERE id = ?", Date.now(), error, row.id);
+    // A key that can't be opened any more is asked for again.
+    if (row.wake && !text) this.sql.exec("UPDATE agents SET wake = NULL, wake_id = NULL WHERE id = ?", row.id);
+    const every = Math.round(((JSON.parse(row.status!) as Status).every_s ?? 600) / 60);
+    if (error && this.askedInSlack(issue)) this.tell(issue, `I can't wake the agent in AWS right now, so the answer comes with its next run, within ${every} minutes.`);
+  }
+
+  /** What the agent found. Returns the questions that can go on now. */
+  async lookedUp(req: SignedCall, text: string): Promise<{ ok: true; next: Question[] } | { ok: false; status: number; error: string }> {
+    const who = await this.caller("libero-lookups-v1", req);
+    if (!("row" in who)) return { ok: false, status: who.status, error: who.error };
+    // No awaits from here on, so nothing is handled twice.
+    const now = Date.now();
+    if (!this.firstTime(`n:${req.nonce}`, now + 2 * CLOCK_SKEW_MS)) return { ok: false, status: 401, error: "repeated request" };
+    const msg = parse(text, 2 * MAX_MESSAGE);
+    if (!msg) return { ok: false, status: 400, error: "bad request" };
+    const next: Question[] = [], changed = new Set<number>();
+    for (const r of (Array.isArray(msg.results) ? msg.results.slice(0, 2 * MAX_LOOKUPS) : []) as Record<string, unknown>[]) {
+      if (typeof r?.id !== "string" || typeof r.output !== "string") continue;
+      const at = r.id.indexOf(":"), issue = Number(r.id.slice(0, at)), look = Number.isSafeInteger(issue) ? this.look(issue) : undefined;
+      if (!look || look.agent_id !== who.row.id) continue;
+      const wants = JSON.parse(look.wants) as Want[], want = wants.find((w) => w.id === (r.id as string).slice(at + 1) && w.output === null && w.taken_at);
+      if (!want) continue; // never asked for, or answered already
+      want.ok = r.ok === true;
+      want.output = r.output.slice(0, MAX_RESULT + 100);
+      if (want.ok && PAID.includes(want.name)) {
+        this.sql.exec("UPDATE paid_lookups SET output = ? WHERE id = (SELECT id FROM paid_lookups WHERE agent_id = ? AND what = ? ORDER BY id DESC LIMIT 1)", want.output, who.row.id, `${want.name} ${JSON.stringify(want.input)}`);
+      }
+      this.sql.exec("UPDATE looks SET wants = ? WHERE issue_id = ?", JSON.stringify(wants), issue);
+      changed.add(issue);
+    }
+    for (const issue of changed) {
+      if ((JSON.parse(this.look(issue)!.wants) as Want[]).some((w) => w.output === null)) continue;
+      const q = this.lookOn(issue);
+      if (q) next.push(q);
+    }
+    return { ok: true, next };
+  }
+
+  /** What an agent should look up now. Only for the agent that just proved who it is. */
+  async wanted(agent: string): Promise<{ id: string; name: string; input: string }[]> {
+    const row = this.approved(agent), now = Date.now(), out: { id: string; name: string; input: string }[] = [];
+    if (!row || !this.canLook(row)) return out;
+    for (const look of this.sql.exec<LookRow>("SELECT * FROM looks WHERE agent_id = ? ORDER BY at", agent).toArray()) {
+      const wants = JSON.parse(look.wants) as Want[];
+      for (const w of wants) {
+        if (w.output !== null || now - w.taken_at < LOOK_AGAIN_MS || out.length >= MAX_LOOKUPS) continue;
+        w.taken_at = now;
+        out.push({ id: `${look.issue_id}:${w.id}`, name: w.name, input: JSON.stringify(w.input) });
+      }
+      this.sql.exec("UPDATE looks SET wants = ? WHERE issue_id = ?", JSON.stringify(wants), look.issue_id);
+    }
+    return out;
+  }
+
+  /** Questions that nobody came back for. */
+  private dropLooks(now: number): void {
+    for (const look of this.sql.exec<LookRow>("SELECT * FROM looks").toArray()) {
+      if (now >= this.lookEnds(look)) this.finish(look.issue_id, "", { error: "The agent in AWS did not look it up in time. Its log in CloudWatch may say why. Ask again to retry." });
+    }
+  }
+
+  /** Takes what the model said. Returns the next question if it wanted to look something up and that is there already. */
+  async answered(id: number, model: string, checks: string[], content: Block[] | null, awake = false): Promise<Question | null> {
+    const look = this.look(id);
+    if (look && content?.some((b) => b.type === "tool_use" && isLookup(b.name)) && look.rounds < MAX_ROUNDS) return this.lookFor(look, content, awake);
+    if (!content) this.finish(id, model, { error: "The AI did not answer. Try again in a minute." });
+    else this.finish(id, model, { content: [...(look ? (JSON.parse(look.offers) as Block[]) : []), ...content], checks, names: look ? (JSON.parse(look.names) as string[]) : [] });
+    return null;
+  }
+
+  /** The end of a question: the answer or what went wrong goes to the thread, and to Slack if it was asked there. */
+  private finish(id: number, model: string, end: { error: string } | { content: Block[]; checks: string[]; names: string[] }): void {
+    this.sql.exec("DELETE FROM looks WHERE issue_id = ?", id);
     const issue = this.issue(id);
     if (!issue) return;
     this.sql.exec("UPDATE issues SET asking_at = 0 WHERE id = ?", id);
     const inSlack = this.askedInSlack(id);
-    if (!content) {
-      const sorry = "The AI did not answer. Try again in a minute.";
-      this.say(id, issue.agent_id, "error", "", sorry);
-      if (inSlack) this.tell(id, sorry);
+    if ("error" in end) {
+      this.say(id, issue.agent_id, "error", "", end.error);
+      if (inSlack) this.tell(id, end.error);
       return;
     }
-    const { text, offers } = readAnswer(content, checks);
+    const { text: answer, offers } = readAnswer(end.content, end.checks);
+    const text = end.names.length ? `${answer}\n\nLooked up: ${end.names.join("; ")}` : answer;
     this.say(id, issue.agent_id, "ai", model, text, offers);
     if (!inSlack) return;
     this.tell(id, [escape(cut(text)), ...(offers?.checks ?? []).map((c) => `To run this check, write \`check ${escape(c)}\``),
@@ -1407,6 +1601,7 @@ export class Hub extends DurableObject<Env> {
       else next = Math.min(next, state.openedAt + AUTH_TIMEOUT_MS);
     }
     this.findSilent(now);
+    this.dropLooks(now);
     await this.sealOld();
     await this.deliver();
     next = Math.min(next, await this.closeQuiet(now));
@@ -1418,6 +1613,7 @@ export class Hub extends DurableObject<Env> {
     this.tidy(now);
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
     this.sql.exec("DELETE FROM slack_threads WHERE last_at < ?", now - 90 * DAY_MS);
+    this.sql.exec("DELETE FROM paid_lookups WHERE at < ?", now - 2 * DAY_MS);
     this.sql.exec("DELETE FROM alerts WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM calls WHERE at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM issues WHERE resolved_at < ?", now - 90 * DAY_MS);
@@ -1543,8 +1739,8 @@ function cleanCost(c: Record<string, unknown>, at: number) {
   };
 }
 
-function parse(data: string | ArrayBuffer): Record<string, unknown> | null {
-  if (typeof data !== "string" || data.length > MAX_MESSAGE) return null;
+function parse(data: string | ArrayBuffer, max = MAX_MESSAGE): Record<string, unknown> | null {
+  if (typeof data !== "string" || data.length > max) return null;
   try {
     const v = JSON.parse(data);
     return v && typeof v === "object" && v.v === 1 ? v : null;

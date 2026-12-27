@@ -97,6 +97,42 @@ async function signed(id, path, purpose, value, timeout) {
   }, timeout);
 }
 
+/** What the AI wants to know, in exchange for what was found. The hub answers when the model has thought about it. */
+export async function lookups(results) {
+  const { lookups } = await signed(await identity(), "/agent/lookups", "libero-lookups-v1", { v: 1, results }, 100_000);
+  return lookups.map((l) => ({ ...l, input: JSON.parse(l.input) }));
+}
+
+const WAKE = process.env.WAKE_PARAMETER;
+
+/** The key that lets the hub wake this function. CloudFormation makes it, and it can do nothing else. */
+export async function saveWake(key) {
+  const put = () => ssm.send(new PutParameterCommand({ Name: WAKE, Value: JSON.stringify(key), Type: "SecureString", Overwrite: true, Description: "Lets the Libero hub wake its agent" }));
+  // The same stack update may have just added the right to do this, and IAM takes some seconds to notice.
+  for (let tries = 0; ; tries++) {
+    try {
+      return await put();
+    } catch (e) {
+      if (!/AccessDenied/.test(e.name) || tries >= 10) throw e;
+      await new Promise((r) => setTimeout(r, 6000));
+    }
+  }
+}
+
+export async function dropWake() {
+  await ssm.send(new DeleteParameterCommand({ Name: WAKE })).catch((e) => {
+    if (e.name !== "ParameterNotFound") throw e;
+  });
+}
+
+/** Gives the hub that key if it has none, or an older one. */
+export async function offerWake(known) {
+  const key = await ssm.send(new GetParameterCommand({ Name: WAKE, WithDecryption: true })).then((r) => JSON.parse(r.Parameter.Value), (e) => {
+    if (e.name !== "ParameterNotFound") throw e;
+  });
+  if (key && key.id !== known) await report({ plan: true, wake: key });
+}
+
 export const report = async (message) => signed(await identity(), "/agent/report", "libero-report-v1", { v: 1, ...message });
 
 const PROMPT = `You help the owner of an AWS account. You get one issue that a monitoring agent found in the account.

@@ -1,6 +1,6 @@
 import { requireAdmin, type Env } from "./auth";
 import { parseAssignment } from "./assignment";
-import { modelCall, signedCall, threadCall } from "./gateway";
+import { lookupCall, modelCall, signedCall, threadCall } from "./gateway";
 import { MODELS } from "./models";
 import { LATEST } from "./version";
 import { parseChannel } from "./notify";
@@ -49,6 +49,12 @@ export default {
       if (!signed) return json({ error: "bad size" }, 413);
       const { status, body } = await hub.report(signed.call, signed.text);
       return json(body, status);
+    }
+
+    // What the AI wants to know from an AWS account, and what the agent there found.
+    if (url.pathname === "/agent/lookups" && request.method === "POST") {
+      if (!UUID.test(request.headers.get("X-Libero-Agent") ?? "")) return json({ error: "unknown agent" }, 403);
+      return lookupCall(request, env, hub, 2 * MAX_REPORT);
     }
 
     // Slack's messages. It is on the agents' address because Slack can't sign in either: the hub checks its signature.

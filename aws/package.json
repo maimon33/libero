@@ -9,8 +9,10 @@
   "devDependencies": {
     "@aws-sdk/client-acm": "^3.1197.0",
     "@aws-sdk/client-cloudtrail": "^3.1197.0",
+    "@aws-sdk/client-cloudwatch": "^3.1197.0",
     "@aws-sdk/client-cost-explorer": "^3.1197.0",
     "@aws-sdk/client-ec2": "^3.1197.0",
+    "@aws-sdk/client-ecs": "^3.1197.0",
     "@aws-sdk/client-guardduty": "^3.1197.0",
     "@aws-sdk/client-iam": "^3.1197.0",
     "@aws-sdk/client-rds": "^3.1197.0",
