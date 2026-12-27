@@ -86,7 +86,7 @@ Answer in the thread of an alert:
 | any question, such as `did it crash or did someone stop it?` | The AI answers from the report, the thread and your notes, within the agent's daily credit |
 | `check disk` | Runs a read-only check that the machine allows, and posts the answer |
 | `mute 2h`, `mute 30m`, `mute 1d`, `unmute` | Holds back that agent's messages |
-| `fixed`, `expected, planned work`, `false alarm` | Closes the report. The AI knows it next time |
+| `fixed`, `expected, planned work`, `false alarm` | Closes the report, and tells the other channels that got the alert. The AI knows it next time |
 | `note: web-old is a backup` | Remembers something lasting about the machine |
 | `help` | Shows this list, with the checks that you can run |
 

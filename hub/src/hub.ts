@@ -101,7 +101,7 @@ type Stored = keyof typeof STORED;
 type IssueRow = {
   id: number; agent_id: string; key: string; title: string; detail: string; explanation: string; count: number;
   opened_at: number; last_at: number; dismissed_at: number | null; resolved_at: number | null;
-  evidence: string; snapshot: string | null; outcome: string | null; outcome_note: string; asking_at: number;
+  evidence: string; snapshot: string | null; outcome: string | null; outcome_note: string; asking_at: number; handled_at: number;
 };
 type NoteRow = { id: number; at: number; actor: string; text: string; quiet: string };
 
@@ -244,6 +244,9 @@ export class Hub extends DurableObject<Env> {
         CREATE INDEX issues_key ON issues (agent_id, key);
         CREATE TRIGGER messages_gone AFTER DELETE ON issues BEGIN DELETE FROM messages WHERE issue_id = OLD.id; END;
       `);
+    }
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(issues)").toArray().some((c) => c.name === "handled_at")) {
+      this.sql.exec("ALTER TABLE issues ADD COLUMN handled_at INTEGER NOT NULL DEFAULT 0"); // when the other channels were told that someone is on it
     }
     if (!columns.includes("wake")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN wake TEXT; ALTER TABLE agents ADD COLUMN wake_id TEXT; ALTER TABLE agents ADD COLUMN wake_at INTEGER; ALTER TABLE agents ADD COLUMN wake_error TEXT");
@@ -800,6 +803,7 @@ export class Hub extends DurableObject<Env> {
 
     const about = this.issue(issue);
     if (!about) return say("This report was deleted.");
+    if (command.do !== "help" && command.do !== "outcome" && text) this.tellOthers(about, actor, row.id);
     switch (command.do) {
       case "help":
         return this.help(row, line, about, say);
@@ -808,7 +812,7 @@ export class Hub extends DurableObject<Env> {
         return say(error ?? (command.minutes ? `Muted for ${lasts(command.minutes)}. What is still wrong then is sent then.` : "Not muted any more."));
       }
       case "outcome": {
-        const error = await this.setOutcome(issue, command.outcome, command.note, actor);
+        const error = await this.setOutcome(issue, command.outcome, command.note, actor, row.id);
         return say(error ?? `Closed as ${command.outcome}. The AI will know next time.`);
       }
       case "note": {
@@ -868,6 +872,38 @@ export class Hub extends DurableObject<Env> {
       else this.belongs(row, id, t.root);
       await this.schedule(Date.now() + this.closeAfter);
     })());
+  }
+
+  /**
+   * Tells the other channels that got this alert that someone is on it, once for each issue, or how it ended. `from` is
+   * the channel where that was said. What was said there stays there. Channels that can't have a conversation only hear
+   * how it ended, and only if they also want to hear that something is over.
+   */
+  private tellOthers(issue: IssueRow, actor: string, from = 0, end?: { outcome: string; note: string }): void {
+    const agent = this.agent(issue.agent_id);
+    if (!agent || (!end && issue.handled_at)) return;
+    // Everyone heard already that it is over.
+    if (issue.key.startsWith("event:") ? issue.key === "event:offline" && !agent.down_at : issue.resolved_at !== null) return;
+    this.sql.exec("UPDATE issues SET handled_at = ? WHERE id = ?", Date.now(), issue.id);
+    const where = actor.startsWith("slack:") ? "in Slack" : actor.startsWith("telegram:") ? "in Telegram" : "on the hub";
+    const text = end ? `Closed as ${end.outcome} ${where}${end.note ? `: ${end.note}` : "."}` : `Being handled ${where}.`;
+    const told = this.sql.exec<ChannelRow>(
+      "SELECT * FROM channels WHERE id != ? AND id IN (SELECT t.channel_id FROM told t JOIN alerts a ON a.id = t.alert_id WHERE a.issue_id = ?) ORDER BY id", from, issue.id).toArray();
+    this.ctx.waitUntil(Promise.all(told.map(async (row) => {
+      const config = await this.open(row), line = config && this.line(row, config);
+      if (!line) {
+        if (end && (JSON.parse(row.kinds) as string[]).includes("resolved")) {
+          await this.sendTo(row, { kind: "closed", agent: agent.name, title: issue.title, detail: text, explanation: "", at: Date.now(), url: `${row.page}/#/report/${issue.id}` });
+        }
+        return;
+      }
+      const talk = this.sql.exec<TalkRow>(
+        "SELECT * FROM talks WHERE channel_id = ?1 AND (issue_id = ?2 OR alert_id IN (SELECT id FROM alerts WHERE issue_id = ?2)) ORDER BY last_at DESC LIMIT 1", row.id, issue.id).toArray()[0];
+      if (!talk) return;
+      const { error, id } = await line.post(line.escape(text), talk.root);
+      if (error) this.sql.exec("UPDATE channels SET last_error = ? WHERE id = ?", error, row.id);
+      else this.belongs(row, id, talk.root);
+    })).catch((x) => console.error("tell others", x)));
   }
 
   /** Whether the last question in a thread came from Slack or Telegram. */
@@ -1453,6 +1489,7 @@ export class Hub extends DurableObject<Env> {
     if (text) this.say(id, row.id, "owner", actor, text);
     this.sql.exec("UPDATE issues SET asking_at = ? WHERE id = ?", now, id);
     this.reacted(id);
+    if (!fromChat(actor)) this.tellOthers(issue, actor);
     this.sql.exec("DELETE FROM looks WHERE issue_id = ?", id);
     if (looks) this.sql.exec("INSERT INTO looks VALUES (?, ?, ?, ?, 0, 0, 0, ?, '[]', '[]', '[]')", id, row.id, now, now, JSON.stringify({ ...q, model, checks, turns: [] }));
     return { ok: true as const, call, model, checks, ...q };
@@ -1633,16 +1670,19 @@ export class Hub extends DurableObject<Env> {
 
   async threadCheck(id: number, what: string, actor: string) {
     const issue = this.issue(id);
-    if (issue) this.reacted(id);
-    return issue ? this.runCheck(issue.agent_id, what, actor, id) : { ok: false as const, error: "This report is gone." };
+    if (!issue) return { ok: false as const, error: "This report is gone." };
+    this.reacted(id);
+    if (!fromChat(actor)) this.tellOthers(issue, actor);
+    return this.runCheck(issue.agent_id, what, actor, id);
   }
 
   /** How it ended, in the owner's words. What was expected or false needs no more attention, so it is hidden as well. */
-  async setOutcome(id: number, outcome: string, note: string, actor: string): Promise<string | null> {
+  async setOutcome(id: number, outcome: string, note: string, actor: string, from = 0): Promise<string | null> {
     const issue = this.issue(id);
     if (!issue) return "This report is gone.";
     if (!(OUTCOMES as readonly string[]).includes(outcome)) return "Unknown outcome.";
     this.reacted(id);
+    if (issue.outcome !== outcome || issue.outcome_note !== note) this.tellOthers(issue, actor, from, { outcome, note });
     this.sql.exec("UPDATE issues SET outcome = ?, outcome_note = ? WHERE id = ?", outcome, note, id);
     if (outcome !== "fixed" && issue.resolved_at === null && issue.dismissed_at === null) await this.dismissIssue(id, actor);
     this.log(actor, "issue.outcome", this.agent(issue.agent_id)?.name ?? "");

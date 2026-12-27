@@ -11,7 +11,8 @@ export type Channel = {
 };
 
 export type Message = {
-  kind: Kind | "test";
+  /** closed: someone said how it ended, though it may still be there. */
+  kind: Kind | "closed" | "test";
   agent: string;
   title: string;
   detail: string;
@@ -74,7 +75,7 @@ export function parseChannel(body: Record<string, unknown>, dev: boolean): { cha
 }
 
 const ICONS: Record<Message["kind"], string> = {
-  issue: "🔴", resolved: "🟢", offline: "⚫", online: "🟢", approval: "🔑", credit: "🟡", restart: "🔄", outdated: "⬆️", test: "👋",
+  issue: "🔴", resolved: "🟢", offline: "⚫", online: "🟢", approval: "🔑", credit: "🟡", restart: "🔄", outdated: "⬆️", closed: "☑️", test: "👋",
 };
 
 export function plain(m: Message): string {

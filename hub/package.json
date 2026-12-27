@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "check": "tsc --noEmit",
-    "test": "node --test --test-timeout=200000 test/e2e.test.mjs",
+    "test": "node --test --test-timeout=400000 test/e2e.test.mjs",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

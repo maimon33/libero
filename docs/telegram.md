@@ -51,7 +51,7 @@ If you added Telegram to the hub before it could hear answers, remove it and add
 | any question, such as `did it crash or did someone stop it?` | The AI answers from the report, what was said so far and your notes, within the agent's daily credit |
 | `/check disk` | Runs a read-only check that the machine allows, and posts the answer |
 | `/mute 2h`, `/mute 30m`, `/unmute` | Holds back that agent's messages |
-| `/fixed`, `/expected planned work`, `/falsealarm` | Closes the report. The AI knows it next time |
+| `/fixed`, `/expected planned work`, `/falsealarm` | Closes the report, and tells the other channels that got the alert. The AI knows it next time |
 | `/note web-old is a backup` | Remembers something lasting about the machine |
 | `/help` | What you can do here, with the checks you can run |
 
