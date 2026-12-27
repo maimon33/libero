@@ -1088,6 +1088,76 @@ test("steps: the next one hears only if nobody reacted, or if the first can't be
   }
 });
 
+test("others: whoever got the alert hears that someone is on it, and how it ended", async () => {
+  const got = [], base = "http://localhost:8806", secret = "0123456789abcdef".repeat(2), token = "123456:" + "D".repeat(35), hook = createHash("sha256").update(`libero-telegram-v1\n${token}`).digest("hex");
+  let n = 0;
+  const side = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    const m = JSON.parse(body || "{}"), url = req.url, id = 5000 + ++n;
+    if (url.endsWith("chat.postMessage")) got.push({ at: m.channel, id: `17.${id}`, text: m.text, on: m.thread_ts });
+    else if (url.endsWith("sendMessage")) got.push({ at: "tg", id, text: m.text, on: m.reply_parameters?.message_id });
+    else if (url === "/hook") got.push({ at: "hook", text: `${m.kind} ${m.title} ${m.detail}` });
+    res.setHeader("Content-Type", "application/json").end(JSON.stringify({ ok: true, user_id: "UBOT00001", ts: `17.${id}`, result: { username: "b", message_id: id } }));
+  });
+  await new Promise((r) => side.listen(8807, "127.0.0.1", r));
+  hub(8806, { ...VARS, TEST_NOTIFY_URL: "http://127.0.0.1:8807" });
+  await until(base, () => fetch(base).then(() => true), 90_000);
+  const api = async (path, body) => { const r = await post(base, path, body); return { status: r.status, ...(await r.json()) }; };
+  const now = async () => (await fetch(base + "/api/state")).json(), kinds = ["issue", "resolved"];
+  const slack = (text, thread_ts, channel = "C0ALERTS001") => {
+    const raw = JSON.stringify({ type: "event_callback", event: { type: "message", channel, user: "U0OWNER0001", ts: `18.${++n}`, text, thread_ts } }), time = String(Math.floor(Date.now() / 1000));
+    return fetch(base + "/agent/slack", { method: "POST", body: raw, headers: { "Content-Type": "application/json", "X-Slack-Request-Timestamp": time, "X-Slack-Signature": "v0=" + createHmac("sha256", secret).update(`v0:${time}:${raw}`).digest("hex") } });
+  };
+  const tg = (text, to) => post(base, "/agent/telegram", { message: { message_id: ++n, from: { id: 111 }, chat: { id: 111, type: "private" }, text, reply_to_message: { message_id: to } } }, { "X-Telegram-Bot-Api-Secret-Token": hook });
+  const alert = (at, title) => until(`${title} at ${at}`, () => got.find((m) => m.at === at && m.text.includes(title))), on = (m) => got.filter((x) => x.on === m.id).map((x) => x.text);
+  try {
+    for (const channel of ["C0ALERTS001", "C0OTHERS002"]) assert.equal((await api("/api/channels", { type: "slackapp", token: ["xoxb", "made-up-for-this-test-only"].join("-"), secret, channel, users: "U0OWNER0001", kinds })).status, 201);
+    await api("/api/channels", { type: "telegram", token, chat: "111", users: "111", kinds });
+    await api("/api/channels", { type: "webhook", url: "http://localhost:8807/hook", kinds });
+    const key = keypair(), { code } = await api("/api/enrollments", { name: "web-1" });
+    const id = (await (await post(base, "/agent/enroll", enrollBody(key, code, base))).json()).agent_id;
+    await api(`/api/agents/${id}/approve`, { fingerprint: printOf(key.pub, key.box) });
+    await api(`/api/agents/${id}/assignment`, { ...PLAN, jobs: [{ job: "system" }] });
+    const ws = new WebSocket(base.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } }), send = (m) => ws.send(JSON.stringify({ v: 1, ...m }));
+    await new Promise((r) => { ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "challenge") send({ type: "auth", signature: key.sign(authText(id, m.nonce, base)) }); if (m.type === "ready") r(); }; });
+    const issues = (...names) => send({ type: "issues", issues: names.map((t) => ({ key: `system:${t}`, title: t, detail: "d", explanation: "x", count: 1 })) });
+    issues("one", "two");
+    const [a, b, t] = [await alert("C0ALERTS001", "one"), await alert("C0OTHERS002", "one"), await alert("tg", "one")];
+    await alert("hook", "one");
+
+    // Asking for help is not handling it. A question is, once, and only the others hear it.
+    await slack("help", a.id); await until("help", () => on(a).length === 1);
+    await slack("why?", a.id); await until("the answer", () => on(a).length === 2);
+    await until("the others", () => on(b).length && on(t).length);
+    await slack("and now?", a.id); await until("the next answer", () => on(a).length === 3);
+    assert.deepEqual([on(b), on(t)], [["Being handled in Slack."], ["Being handled in Slack."]]);
+    assert.equal(got.filter((m) => m.at === "hook" && m.text.includes("handled")).length, 0);
+    assert.ok(!on(a).some((x) => x.includes("handled")));
+
+    // Answering the note itself belongs to the same conversation. Closing it is told to all the others, one-way ones too.
+    await tg("/expected planned <work>", got.find((m) => m.on === t.id).id);
+    await until("closed", () => on(a).length === 4 && on(b).length === 2 && got.some((m) => m.at === "hook" && m.text.startsWith("closed")));
+    assert.deepEqual([on(a).at(-1), on(b).at(-1)], Array(2).fill("Closed as expected in Telegram: planned &lt;work&gt;"));
+    assert.equal(got.filter((m) => m.at === "hook" && m.text === "closed one Closed as expected in Telegram: planned <work>").length, 1);
+    const report = async (title) => (await now()).issues.find((i) => i.title === title).id;
+
+    // From the hub's page, and saying the same twice.
+    const two = await report("two"), c = await alert("C0ALERTS001", "two");
+    await api(`/api/reports/${two}/ask`, { text: "why?" }); await until("handled on the hub", () => on(c).includes("Being handled on the hub."));
+    for (let i = 0; i < 2; i++) await api(`/api/reports/${two}/outcome`, { outcome: "fixed", note: "" });
+    await until("closed on the hub", () => on(c).includes("Closed as fixed on the hub."));
+    issues(); await until("over", () => on(c).some((x) => x.includes("This is over")));
+    // Nobody needs to hear how something ended that is over.
+    const sent = got.length;
+    await api(`/api/reports/${two}/outcome`, { outcome: "false alarm", note: "" }); await sleep(800);
+    assert.equal(got.length, sent);
+    assert.equal(on(c).filter((x) => x.startsWith("Closed")).length, 1);
+    ws.close();
+  } finally {
+    side.close(); side.closeAllConnections();
+  }
+});
+
 test("the agents' address has no page, no API and no way around the login", async () => {
   // Same hub, two addresses: people use localhost, agents 127.0.0.1.
   const page = "http://localhost:8799", door = "http://127.0.0.1:8799";

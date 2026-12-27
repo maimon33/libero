@@ -189,6 +189,11 @@ them. A later step, such as **After 15 minutes**, hears about a new issue or a s
 then: no answer in Slack or Telegram, no question or check on its page, not dismissed and not closed. If a step can't be
 reached at all, the next one hears right away. When the problem is over, everyone who heard about it is told.
 
+**When someone reacts**, the other Slack apps and Telegram bots that got the alert are told under it, once: "Being handled in
+Slack." What was said stays on the report's page and in the chat where it was asked. When someone closes the report,
+the others hear that too, with the reason. Channels that can't have a conversation only hear how it ended, if they
+also get "Issue over".
+
 - With an AI model, a new issue waits up to 45 seconds so that the explanation can go with it. If the issue is over by
   then, nothing is sent.
 - You can mute one agent for up to a week, for example during maintenance. Its alerts stay on the page. What is still
@@ -198,7 +203,7 @@ reached at all, the next one hears right away. When the problem is over, everyon
 - The hub has to use a channel's address or token, so unlike agent secrets it can read them. It keeps them encrypted and
   never shows them again.
 
-A webhook gets JSON with `kind`, `agent`, `title`, `detail`, `explanation`, `at` and `url`. To check that it came from
+A webhook gets JSON with `kind`, `agent`, `title`, `detail`, `explanation`, `at` and `url`. The `kind` is one of those above, `closed` when someone closed the report, or `test`. To check that it came from
 your hub, compute HMAC-SHA256 over `<X-Libero-Time>.<body>` with the secret you got when you added it, and compare
 that with `X-Libero-Signature`. Refuse old times.
 
