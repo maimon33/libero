@@ -37,10 +37,10 @@ agent watches live security and compute events, security settings, costs and unu
 shows what it needs, and one line that allows it.
 
 These agents only watch and report. They change nothing. You see alerts and history on the page, and can also get
-alerts by Slack, Telegram, email or webhook. Each report has its own page with the facts behind it, where
-you can ask the AI about it. If a machine allows it, you can ask it for read-only checks, such as its
+alerts by Telegram, email, webhook or Slack, where you can [answer them](docs/slack.md). Each report has its own page
+with the facts behind it, where you can ask the AI about it. If a machine allows it, you can ask it for read-only checks, such as its
 top processes.
 
 **More:** [hub and agents](docs/hub.md) (security, policy files, GitHub deployment, development) ·
-[AWS agent](docs/aws.md) ·
+[AWS agent](docs/aws.md) · [Slack](docs/slack.md) ·
 [ops-agent](docs/ops-agent.md), a separate Telegram and Slack agent in this repo that runs commands you approve

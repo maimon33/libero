@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, sign, webcrypto, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, appendFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, appendFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,8 @@ const liberod = join(tmp, "liberod");
 const DEV = "http://localhost:8791"; // login skipped
 const PROD = "http://localhost:8792"; // login enforced
 const procs = [];
-const VARS = { DEV_ADMIN: "1", ANTHROPIC_API_KEY: "sk-provider", ANTHROPIC_BASE_URL: "http://127.0.0.1:8794" };
+const VAULT = Buffer.alloc(32, 7).toString("base64url");
+const VARS = { VAULT_KEY: VAULT, DEV_ADMIN: "1", ANTHROPIC_API_KEY: "sk-provider", ANTHROPIC_BASE_URL: "http://127.0.0.1:8794" };
 let jwks, accessKey, provider;
 const asked = []; // what the fake model provider received
 
@@ -787,6 +788,135 @@ test("notifications: right channel, right agent, no leaks, no noise", async () =
     assert.ok((await now()).alerts.length >= 8);
     assert.equal((await api(`/api/channels/${tele.id}/delete`, {})).status, 200);
     assert.equal((await now()).channels.length, 2);
+  } finally {
+    side.close(); side.closeAllConnections();
+  }
+});
+
+test("Slack: replies in a thread, only from the right people, and tokens are encrypted", async () => {
+  const got = [], base = "http://localhost:8800", token = ["xoxb", "made-up-for-this-test-only"].join("-"), secret = "0123456789abcdef".repeat(2);
+  const side = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    const method = req.url.split("/").pop(), m = { method, auth: req.headers.authorization, ...JSON.parse(body) };
+    if (method === "chat.postMessage") m.ts = `1700000000.${String(got.length).padStart(6, "0")}`;
+    got.push(m);
+    res.setHeader("Content-Type", "application/json").end(JSON.stringify(m.auth !== `Bearer ${token}` ? { ok: false, error: "invalid_auth" } : { ok: true, user_id: "UBOT00001", ts: m.ts }));
+  });
+  await new Promise((r) => side.listen(8801, "127.0.0.1", r));
+  const vars = { ...VARS, TEST_NOTIFY_URL: "http://127.0.0.1:8801", TEST_CLOSE_AFTER_MS: "4000" };
+  let p = hub(8800, { ...vars, VAULT_KEY: "" });
+  const up = () => until(base, () => fetch(base).then(() => true), 90_000);
+  await up();
+  const api = async (path, body) => { const r = await post(base, path, body); return { status: r.status, ...(await r.json()) }; };
+  const now = async () => (await fetch(base + "/api/state")).json();
+  const all = ["issue", "resolved", "approval"], app = { type: "slackapp", token, secret, channel: "C0ALERTS001", users: "U0OWNER0001, u0owner0002", kinds: all };
+  const files = () => readdirSync(join(tmp, "state-8800"), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
+  let n = 0;
+  const event = (e, over = {}) => {
+    const raw = JSON.stringify({ type: "event_callback", event: { type: "message", channel: "C0ALERTS001", user: "U0OWNER0001", ts: `1800000000.${String(++n).padStart(6, "0")}`, ...e } });
+    const time = String(Math.floor(Date.now() / 1000) + (over.skew ?? 0));
+    return fetch(base + "/agent/slack", { method: "POST", body: over.body ?? raw, headers: { "Content-Type": "application/json", "X-Slack-Request-Timestamp": time,
+      "X-Slack-Signature": "v0=" + createHmac("sha256", over.secret ?? secret).update(`v0:${time}:${raw}`).digest("hex") } }).then((r) => r.status);
+  };
+  const posts = () => got.filter((m) => m.method === "chat.postMessage"), reacted = (name, method = "reactions.add") => got.filter((m) => m.method === method && m.name === name);
+  const replied = (thread, text) => until(text, () => posts().find((m) => m.thread_ts === thread && m.text.includes(text)));
+  try {
+    // Without a key to encrypt with, nothing secret is stored.
+    assert.match((await api("/api/channels", app)).error, /VAULT_KEY/);
+    await stop(p); p = hub(8800, vars); await up();
+    for (const bad of [{ token: "xoxp-1" }, { secret: "x" }, { channel: "#alerts" }, { users: "" }, { users: "dana" }]) assert.equal((await api("/api/channels", { ...app, ...bad })).status, 400, JSON.stringify(bad));
+    assert.match((await api("/api/channels", { ...app, token: token + "X" })).error, /refused the bot token/);
+    const added = await api("/api/channels", app);
+    assert.equal(added.status, 201);
+    assert.equal(added.secret, undefined, "the page never gets the signing secret back");
+
+    // Slack's check of the address, and requests that are not from Slack.
+    const hello = await fetch(base + "/agent/slack", { method: "POST", body: JSON.stringify({ type: "url_verification", challenge: "abc123" }) });
+    assert.deepEqual(await hello.json(), { challenge: "abc123" });
+    assert.deepEqual([await event({ text: "x" }, { secret: "f".repeat(32) }), await event({ text: "x" }, { skew: -600 }), await event({ text: "x" }, { body: "{}" }), await event({ text: "x" })], [401, 401, 401, 200]);
+
+    // An agent reports something, and it becomes a message.
+    const key = keypair(), { code } = await api("/api/enrollments", { name: "web-1" });
+    const id = (await (await post(base, "/agent/enroll", enrollBody(key, code, base))).json()).agent_id;
+    await api(`/api/agents/${id}/approve`, { fingerprint: printOf(key.pub, key.box) });
+    const job = { ...PLAN, jobs: [{ job: "system" }] }; // the same job each time, or its issues are over
+    await api(`/api/agents/${id}/assignment`, { ...job, model: null });
+    const ws = new WebSocket(base.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } }), msgs = [], send = (m) => ws.send(JSON.stringify({ v: 1, ...m }));
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); msgs.push(m); if (m.type === "challenge") send({ type: "auth", signature: key.sign(authText(id, m.nonce, base)) }); };
+    await until("login", () => msgs.some((m) => m.type === "ready"));
+    send({ type: "status", hostname: "h", checks: ["disk"] });
+    send({ type: "issues", issues: [{ key: "system:disk", title: "Disk is <full>", detail: "95%", count: 1 }] });
+    const alert = await until("the alert", () => posts().find((m) => m.text.includes("Disk is")));
+    assert.ok(alert.text.includes("&lt;full&gt;") && alert.channel === "C0ALERTS001" && !alert.thread_ts);
+    const root = alert.ts, inThread = (text, over) => event({ text, thread_ts: root, ...over });
+
+    // Quiet for a while: marked. A reply opens it again.
+    await until("closed", () => reacted("no_bell").some((m) => m.timestamp === root), 15_000);
+    await inThread("why?");
+    await replied(root, "Choose an AI model");
+    assert.ok(reacted("no_bell", "reactions.remove").some((m) => m.timestamp === root));
+
+    // Other people, bots, other channels and repeats do nothing.
+    const before = posts().length;
+    await inThread("mute 2h", { user: "U0STRANGER1", ts: "1800000001.000001" });
+    await until("the stranger", () => reacted("no_entry").some((m) => m.timestamp === "1800000001.000001"));
+    await inThread("mute 2h", { bot_id: "B1" }); await inThread("mute 2h", { subtype: "message_changed" }); await inThread("mute 2h", { channel: "C0OTHER0001" });
+    await event({ text: "mute 2h" }); await event({ text: "mute 2h", thread_ts: "1600000000.000001" });
+    await sleep(500);
+    assert.equal(posts().length, before);
+    assert.equal((await now()).agents[0].muted_until, null);
+
+    await inThread("Mute 90 min"); await replied(root, "Muted for 1 hour 30 minutes");
+    assert.ok((await now()).agents[0].muted_until > Date.now() + 80 * 60_000);
+    await inThread("unmute"); await replied(root, "Not muted any more");
+    assert.equal((await now()).agents[0].muted_until, null);
+    await inThread("help"); assert.ok((await replied(root, "false alarm")).text.includes("`disk`"));
+
+    // The AI, once for each message. Its offers become things to type.
+    await api(`/api/agents/${id}/assignment`, job);
+    const asking = asked.length;
+    await Promise.all([inThread("offer things &amp; <https://x.example|x>", { ts: "1800000002.000001" }), inThread("offer things &amp; <https://x.example|x>", { ts: "1800000002.000001", type: "app_mention" })]);
+    const offer = await replied(root, "check disk");
+    assert.ok(offer.text.includes("note: web is a backup"));
+    assert.equal(asked.length, asking + 1);
+    assert.ok(asked.at(-1).messages[0].content.includes("offer things & https://x.example"));
+    await inThread("check rm"); await replied(root, "doesn't allow that check");
+    await inThread("check disk");
+    const run = await until("the check", () => msgs.find((m) => m.type === "check"));
+    send({ type: "check_result", id: run.id, ok: true, output: "/ 95% ``` <!channel>" });
+    assert.ok((await replied(root, "/ 95%")).text.includes("''' &lt;!channel&gt;"));
+    await inThread("note: web is a backup"); await replied(root, "Noted");
+    await inThread("please fail"); await replied(root, "did not answer");
+
+    // Over: said in the same thread.
+    send({ type: "issues", issues: [] });
+    await replied(root, "This is over");
+    await until("the mark", () => reacted("white_check_mark").some((m) => m.timestamp === root));
+    await inThread("expected, planned"); await replied(root, "Closed as expected");
+
+    // A question of its own, without a report.
+    await event({ text: "<@UBOT00001> how is web-1?", ts: "1800000003.000001", type: "app_mention" });
+    await replied("1800000003.000001", "Free up space");
+    await event({ text: "and now?", thread_ts: "1800000003.000001" });
+    await until("the next answer", () => posts().filter((m) => m.thread_ts === "1800000003.000001").length === 2);
+    assert.ok(asked.at(-1).messages[0].content.includes("how is web-1?"));
+    ws.close();
+
+    // A channel from before there was encryption is encrypted by itself. Nothing secret is left to read, and it still works.
+    assert.ok(!JSON.stringify(await now()).includes(token));
+    await stop(p, "SIGKILL");
+    const { DatabaseSync } = await import("node:sqlite");
+    const file = files().find((f) => /[/]do[/].*[0-9a-f]{64}\.sqlite$/.test(f)), old = "https://hooks.slack.com/services/T000/B000/PLAINTEXT";
+    const sealed = () => { const db = new DatabaseSync(file), rows = db.prepare("SELECT type, config FROM channels ORDER BY id").all(); db.close(); return rows; };
+    let db = new DatabaseSync(file); db.prepare("INSERT INTO channels (type, config, hint, kinds, agents, page) VALUES ('slack', ?, 'h', '[]', '[]', '')").run(JSON.stringify({ url: old })); db.close();
+    p = hub(8800, vars); await up();
+    await api(`/api/agents/${id}/mute`, { minutes: 0 });
+    await until("encryption", () => sealed().every((r) => r.config.startsWith("v1.")));
+    assert.ok(!sealed().some((r) => r.config.includes(secret) || r.config.includes(token) || r.config.includes("PLAINTEXT")));
+    assert.equal((await api(`/api/channels/${added.id}/test`, {})).status, 200);
+    // With another key, it says what to do.
+    await stop(p, "SIGKILL"); p = hub(8800, { ...vars, VAULT_KEY: Buffer.alloc(32, 8).toString("base64url") }); await up();
+    assert.match((await api(`/api/channels/${added.id}/test`, {})).error, /VAULT_KEY changed/);
   } finally {
     side.close(); side.closeAllConnections();
   }

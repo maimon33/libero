@@ -57,8 +57,11 @@ export async function modelCall(request: Request, env: Env, hub: DurableObjectSt
   return reply({ text, input_tokens: out.usage.input_tokens, output_tokens: out.usage.output_tokens }, 200);
 }
 
+/** The hub object, called from the Worker or from inside itself. */
+type ThreadHub = Pick<Hub, "ask" | "answered" | "finishCall">;
+
 /** The next answer in a thread. The model has no way to act: it can only offer a check or a note to the owner. */
-export async function threadCall(env: Env, hub: DurableObjectStub<Hub>, id: number, text: string, admin: string): Promise<string | null> {
+export async function threadCall(env: Env, hub: ThreadHub, id: number, text: string, admin: string): Promise<string | null> {
   if (!env.ANTHROPIC_API_KEY) return "No model provider is set up. Copy the case for your own AI instead.";
   const q = await hub.ask(id, text, admin);
   if (!q.ok) return q.error;
@@ -70,7 +73,7 @@ export async function threadCall(env: Env, hub: DurableObjectStub<Hub>, id: numb
 type Answer = { content: { type: string; text?: string; name?: string; input?: Record<string, string> }[]; usage: { input_tokens: number; output_tokens: number } };
 
 /** Calls the model and books what it cost. */
-async function provider(env: Env, hub: DurableObjectStub<Hub>, call: number, q: { model: string; system: string; prompt: string; tools?: object[] }): Promise<Answer | "refused" | "lost"> {
+async function provider(env: Env, hub: Pick<ThreadHub, "finishCall">, call: number, q: { model: string; system: string; prompt: string; tools?: object[] }): Promise<Answer | "refused" | "lost"> {
   const started = Date.now();
   try {
     const res = await fetch(`${env.ANTHROPIC_BASE_URL || "https://api.anthropic.com"}/v1/messages`, {

@@ -1,2 +1,4 @@
 # Copy to .dev.vars for local work. Skips login, and only works on localhost.
 DEV_ADMIN=1
+# Encrypts channel tokens in the local database. Make your own: openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+VAULT_KEY=bG9jYWwtdGVzdGluZy1vbmx5LW5vdC1hLXNlY3JldCE

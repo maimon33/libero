@@ -51,6 +51,18 @@ export default {
       return json(body, status);
     }
 
+    // Slack's messages. It is on the agents' address because Slack can't sign in either: the hub checks its signature.
+    if (url.pathname === "/agent/slack" && request.method === "POST") {
+      const length = Number(request.headers.get("Content-Length") ?? NaN);
+      if (!(length > 0 && length <= MAX_REPORT)) return json({ error: "bad size" }, 413);
+      const raw = await request.text();
+      // Slack asks for this once, to see that the address answers. The reply only repeats what was sent.
+      const challenge = challengeOf(raw);
+      if (challenge) return json({ challenge });
+      const known = await hub.slackEvent(request.headers.get("X-Slack-Request-Timestamp") ?? "", request.headers.get("X-Slack-Signature") ?? "", raw);
+      return known ? json({ ok: true }) : json({ error: "bad signature" }, 401);
+    }
+
     // The agents' own address has no login page in front of it, so nothing else exists there.
     if (url.hostname.endsWith(".workers.dev") || url.origin === env.AGENT_URL) return json({ error: "not found" }, 404);
 
@@ -119,7 +131,7 @@ export default {
         if (typeof parsed === "string") return json({ error: parsed }, 400);
         const result = await hub.addChannel(parsed.channel, parsed.hint, list(body.kinds), list(body.agents), url.origin, admin);
         // The webhook's signing secret is shown this once.
-        return result.ok ? json({ ok: true, id: result.id, secret: parsed.channel.config.secret }, 201) : json({ error: result.error }, 409);
+        return result.ok ? json({ ok: true, id: result.id, secret: parsed.channel.type === "webhook" ? parsed.channel.config.secret : undefined }, 201) : json({ error: result.error }, 409);
       }
       const [, channel, step] = url.pathname.match(/^\/api\/channels\/(\d{1,15})\/(filter|test|delete)$/) ?? [];
       if (channel && step === "filter") return done(await hub.filterChannel(Number(channel), list(body.kinds), list(body.agents), admin));
@@ -157,6 +169,15 @@ export default {
     return json({ error: "method not allowed" }, 405);
   },
 } satisfies ExportedHandler<Env>;
+
+function challengeOf(raw: string): string | null {
+  try {
+    const v = JSON.parse(raw) as { type?: unknown; challenge?: unknown };
+    return v.type === "url_verification" && typeof v.challenge === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(v.challenge) ? v.challenge : null;
+  } catch {
+    return null;
+  }
+}
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";

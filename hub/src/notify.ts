@@ -6,7 +6,7 @@ export const KINDS = ["issue", "resolved", "offline", "online", "approval", "cre
 export type Kind = (typeof KINDS)[number];
 
 export type Channel = {
-  type: "slack" | "telegram" | "email" | "webhook";
+  type: "slack" | "slackapp" | "telegram" | "email" | "webhook";
   config: Record<string, string>;
 };
 
@@ -31,6 +31,15 @@ export function parseChannel(body: Record<string, unknown>, dev: boolean): { cha
         return "Paste a Slack incoming webhook. It starts with https://hooks.slack.com/services/";
       }
       return { channel: { type: "slack", config: { url } }, hint: `webhook ending in ${url.slice(-4)}` };
+    }
+    case "slackapp": {
+      const token = text("token"), secret = text("secret").toLowerCase(), channel = text("channel").toUpperCase();
+      const users = [...new Set(text("users").toUpperCase().split(/[\s,]+/).filter(Boolean))];
+      if (!/^xoxb-[A-Za-z0-9-]{20,250}$/.test(token)) return "The bot token starts with xoxb-. It is under OAuth & Permissions, after you install the app.";
+      if (!/^[0-9a-f]{32}$/.test(secret)) return "The signing secret has 32 letters and digits. It is under Basic Information, App Credentials.";
+      if (!/^[CG][A-Z0-9]{8,20}$/.test(channel)) return "The channel's ID starts with C, such as C0123456789. It is at the bottom of the channel's details.";
+      if (!users.length || users.length > 20 || users.some((u) => !/^[UW][A-Z0-9]{8,20}$/.test(u))) return "Give the member ID of each person who may answer, 20 at most. An ID starts with U and is in the person's Slack profile, under the three dots.";
+      return { channel: { type: "slackapp", config: { token, secret, channel, users: users.join(",") } }, hint: `channel ${channel}, ${users.length} ${users.length === 1 ? "person" : "people"}` };
     }
     case "telegram": {
       const token = text("token"), chat = text("chat");
@@ -64,7 +73,7 @@ const ICONS: Record<Message["kind"], string> = {
   issue: "🔴", resolved: "🟢", offline: "⚫", online: "🟢", approval: "🔑", credit: "🟡", restart: "🔄", outdated: "⬆️", test: "👋",
 };
 
-function plain(m: Message): string {
+export function plain(m: Message): string {
   return [`${ICONS[m.kind]} ${m.agent ? `${m.agent}: ` : ""}${m.title}`, m.detail, m.explanation && `AI: ${m.explanation}`, m.url]
     .filter(Boolean)
     .join("\n");
@@ -100,6 +109,8 @@ export async function send(env: Env, channel: Channel, m: Message): Promise<stri
     case "telegram":
       return post(`${base || "https://api.telegram.org"}/bot${config.token}/sendMessage`,
         JSON.stringify({ chat_id: config.chat, text: plain(m), link_preview_options: { is_disabled: true } }));
+    case "slackapp":
+      return "Not sent."; // the hub does this itself, because it has to remember the thread
     case "email":
       if (!env.EMAIL) return "Email is not set up on this hub.";
       try {

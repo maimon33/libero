@@ -30,7 +30,8 @@ cd agent && go build -o liberod .
 ```
 
 Approve it on the page, then open it to give it jobs. To try the AI model locally, add
-`ANTHROPIC_API_KEY=...` to `hub/.dev.vars`, which git ignores.
+`ANTHROPIC_API_KEY=...` to `hub/.dev.vars`, which git ignores. To add notification channels, it also needs the `VAULT_KEY`
+line from `.dev.vars.example`.
 
 Tests: `cd agent && go test ./...`, and `cd hub && npm run check && npm test`, which runs the real hub and
 the real agent together with a fake model provider.
@@ -177,7 +178,8 @@ to some agents and some types.
 
 | Channel | You need |
 |---|---|
-| Slack | an app with an incoming webhook |
+| Slack app, with replies | your own Slack app: [step by step](slack.md). You can answer alerts and ask the AI in their threads |
+| Slack webhook, one way | an app with an incoming webhook |
 | Telegram | a bot from @BotFather, and the chat's number |
 | Email | Cloudflare Email Service: add the sender's domain and verify the receiving address. That is free. |
 | Webhook | an https address |
@@ -188,7 +190,8 @@ to some agents and some types.
   wrong when the time is up is sent then. Restarts in that time are not sent.
 - A failed message is tried 6 times over about an hour. The page shows the last error.
 - At most 30 alerts an hour are sent for one agent. More are only kept on the page.
-- The hub has to use a channel's address or token, so unlike agent secrets it can read them. It never shows them again.
+- The hub has to use a channel's address or token, so unlike agent secrets it can read them. It keeps them encrypted and
+  never shows them again.
 
 A webhook gets JSON with `kind`, `agent`, `title`, `detail`, `explanation`, `at` and `url`. To check that it came from
 your hub, compute HMAC-SHA256 over `<X-Libero-Time>.<body>` with the secret you got when you added it, and compare
@@ -276,6 +279,11 @@ unless you keep less. Notes stay until you delete them or their agent.
 - **Secrets:** the browser encrypts each one to a single agent (X25519, HKDF-SHA256, AES-256-GCM). The hub stores
   only that. A hub that someone has taken over could still change the page itself, so check fingerprints.
   Agents hold opened secrets in memory only. No job uses one yet.
+- **Channel tokens:** encrypted in the database (AES-256-GCM) with `VAULT_KEY`, a Worker secret that the setup makes once. A
+  copy of the database alone opens nothing. If you replace that key, add the channels again. Tokens from before there was a
+  key are encrypted by themselves within minutes, but Cloudflare can restore a database to any point in the last 30
+  days, so replace a token if that matters to you.
+- **Slack:** a request must have Slack's signature, and only the people you list can do anything. See [slack.md](slack.md#security).
 - **Logs:** common secrets are removed before a line leaves the machine. That can't catch everything, so allow only
   logs you would share. The model gets no tools, so hostile log text can at worst cause a wrong explanation.
 - **Websites:** the agent checks the address it really connects to, also after a redirect, so the hub can't use it to
