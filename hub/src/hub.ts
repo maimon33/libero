@@ -7,8 +7,10 @@ import { b64url, fingerprint, isKey, sha256, verify } from "./crypto";
 import { cost, MAX_OUTPUT_TOKENS } from "./models";
 import { KINDS, plain, send, type Channel, type Kind, type Message } from "./notify";
 import { cleanEvidence, copyText, isQuiet, OUTCOMES, question, quietError, readAnswer, type Before, type Case, type Earlier, type Evidence, type Said, type Snapshot } from "./threads";
-import { fromSlack, heardInSlack, lasts, readCommand, readEvent, slack, slackLine } from "./slack";
+import { fromSlack, heardInSlack, lasts, readCommand, readEvent, readTag, slack, slackLine } from "./slack";
 import { cut, type Heard, type Line } from "./talk";
+import { again, CountedSql, counted, Meter, request } from "./usage";
+import { around, cleanPlace, placeLines, type Known, type Place } from "./place";
 import { connect, hookSecret, readUpdate, telegram, telegramLine } from "./telegram";
 import { hasVault, isSealed, NO_VAULT, seal, unseal } from "./vault";
 import { isOld, LATEST } from "./version";
@@ -83,6 +85,9 @@ type AgentRow = {
   wake_id: string | null;
   wake_at: number | null;
   wake_error: string | null;
+  run_asked: number | null;
+  place: string | null;
+  place_at: number | null;
 };
 
 /** One thing the AI wants to see. */
@@ -117,13 +122,15 @@ type ChannelRow = {
 type TalkRow = { channel_id: number; root: string; alert_id: number | null; issue_id: number | null; last_at: number; closed: number; asked: string | null; asked_at: number };
 
 export class Hub extends DurableObject<Env> {
-  private sql: SqlStorage;
+  private sql: CountedSql;
+  meter: Meter;
   private downAfter: number;
   private closeAfter: number;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.sql = new CountedSql(ctx.storage.sql);
+    this.meter = new Meter(this.sql);
     this.downAfter = (env.DEV_ADMIN === "1" && Number(env.TEST_DOWN_AFTER_MS)) || DOWN_AFTER_MS;
     this.closeAfter = (env.DEV_ADMIN === "1" && Number(env.TEST_CLOSE_AFTER_MS)) || CLOSE_AFTER_MS;
     this.sql.exec(`
@@ -256,6 +263,10 @@ export class Hub extends DurableObject<Env> {
     if (!columns.includes("wake")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN wake TEXT; ALTER TABLE agents ADD COLUMN wake_id TEXT; ALTER TABLE agents ADD COLUMN wake_at INTEGER; ALTER TABLE agents ADD COLUMN wake_error TEXT");
     }
+    if (!columns.includes("place")) {
+      // Where it runs, and when someone asked for a full run that it doesn't know of yet.
+      this.sql.exec("ALTER TABLE agents ADD COLUMN place TEXT; ALTER TABLE agents ADD COLUMN place_at INTEGER; ALTER TABLE agents ADD COLUMN run_asked INTEGER");
+    }
     if (!columns.includes("muted_until")) {
       this.sql.exec("ALTER TABLE agents ADD COLUMN muted_until INTEGER; ALTER TABLE agents ADD COLUMN told_version TEXT");
       // Channels that wanted every type of alert also want the two new ones.
@@ -266,7 +277,7 @@ export class Hub extends DurableObject<Env> {
   // ---- Admin ----
 
   /** With several machines, the code works once for each, and they are called name-1, name-2 and so on. */
-  async createEnrollment(name: string, machines: number, start: Assignment | null, actor: string) {
+  @request async createEnrollment(name: string, machines: number, start: Assignment | null, actor: string) {
     // It becomes an argument of the install command, so it must not look like an option.
     let code: string;
     do code = b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -289,7 +300,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Lets a pending agent in. The admin sends the fingerprint they compared, so what is approved is what they saw. */
-  async approve(id: string, seen: string, actor: string): Promise<string | null> {
+  @request async approve(id: string, seen: string, actor: string): Promise<string | null> {
     const row = this.live(id);
     if (!row) return "No such agent.";
     if (!row.box_key) return "This agent enrolled with an old version. Revoke it and enroll it again.";
@@ -309,12 +320,12 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec("DELETE FROM deliveries WHERE alert_id IN (SELECT id FROM alerts WHERE agent_id = ? AND kind = 'approval')", id);
   }
 
-  async revoke(id: string, actor: string): Promise<string | null> {
+  @request async revoke(id: string, actor: string): Promise<string | null> {
     const row = this.agent(id);
     if (!row) return "No such agent.";
     if (row.revoked_at === null) {
       const now = Date.now();
-      this.sql.exec("UPDATE agents SET revoked_at = ?, assignment = NULL, wake = NULL, wake_id = NULL WHERE id = ?", now, id);
+      this.sql.exec("UPDATE agents SET revoked_at = ?, assignment = NULL, wake = NULL, wake_id = NULL, place = NULL WHERE id = ?", now, id);
       for (const table of ["secrets", "metrics", "checks", "notes", "looks", "paid_lookups"]) this.sql.exec(`DELETE FROM ${table} WHERE agent_id = ?`, id);
       this.sql.exec("UPDATE issues SET resolved_at = ? WHERE agent_id = ? AND resolved_at IS NULL", now, id);
       this.dropApprovalMessages(id);
@@ -324,7 +335,7 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  async assign(id: string, assignment: Assignment, actor: string): Promise<string | null> {
+  @request async assign(id: string, assignment: Assignment, actor: string): Promise<string | null> {
     const row = this.approved(id);
     if (!row) return "Approve the agent first.";
     // The agent starts over with a job that changed, so nothing was really resolved and nobody needs to hear about it.
@@ -341,17 +352,31 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  /** All jobs of a scheduled agent run at its next wake-up. The hub can't wake it. */
-  async runSoon(id: string, actor: string): Promise<string | null> {
-    const row = this.approved(id);
-    if (!row) return "Approve the agent first.";
-    this.sql.exec("UPDATE agents SET runs = NULL WHERE id = ?", id);
+  /**
+   * Wakes an agent now, and has it run all its jobs. Only one that sleeps between its runs can be woken: the others
+   * are awake as long as they are connected, and no hub can reach a machine that is off. Returns what happened.
+   */
+  @request async wakeNow(id: string, actor: string): Promise<{ error: string } | { error: null; note: string }> {
+    const row = this.approved(id), now = Date.now();
+    if (!row) return { error: "Approve the agent first." };
+    const status = row.status ? (JSON.parse(row.status) as Status) : null;
+    if (status?.platform !== "aws") {
+      const seen = row.last_seen === null ? "It has never reported." : `It last reported ${since(now - row.last_seen)}.`;
+      return this.stateOf(row, now) === "online" ? { error: null, note: `It is awake and connected. ${seen}` }
+        : { error: `It can't be woken from here, because agents call the hub and not the other way around. ${seen} Its machine, network or service is down.` };
+    }
+    const every = `${Math.round((status.every_s ?? 600) / 60)} minutes`;
+    if (row.run_asked && row.wake_at && now - row.wake_at < 60_000 && !row.wake_error) return { error: null, note: "It was woken a moment ago. Give it a minute." };
+    this.sql.exec("UPDATE agents SET runs = NULL, run_asked = ? WHERE id = ?", now, id);
     this.log(actor, "agent.run", row.name);
-    return null;
+    if (!this.allows(row, "aws-ask")) return { error: null, note: `It runs all its jobs at its next wake-up, within ${every}. To wake it at any time, allow AWS questions on its page, because that makes the key for it.` };
+    const error = await this.callUp(row);
+    if (error) return { error: null, note: `I can't wake it right now, so it runs all its jobs within ${every}. ${error}` };
+    return { error: null, note: isOld(status.version) ? `It is awake, but this version only answers questions then. It runs all its jobs within ${every}. Update it to have them run at once.` : "It is awake, and runs all its jobs now." };
   }
 
   /** `sealed` was encrypted in the admin's browser to this agent's key. The hub can't read it. */
-  async putSecret(id: string, name: string, sealed: string, actor: string): Promise<string | null> {
+  @request async putSecret(id: string, name: string, sealed: string, actor: string): Promise<string | null> {
     const row = this.approved(id);
     if (!row) return "Approve the agent first.";
     if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) return "Secret names use capital letters, digits and underscores.";
@@ -364,7 +389,7 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  async deleteSecret(id: string, name: string, actor: string): Promise<string | null> {
+  @request async deleteSecret(id: string, name: string, actor: string): Promise<string | null> {
     const row = this.approved(id);
     if (!row) return "No such agent.";
     this.sql.exec("DELETE FROM secrets WHERE agent_id = ? AND name = ?", id, name);
@@ -374,7 +399,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Holds this agent's messages back. What is still true when the time is up is sent then. */
-  async mute(id: string, minutes: number, actor: string): Promise<string | null> {
+  @request async mute(id: string, minutes: number, actor: string): Promise<string | null> {
     const row = this.approved(id);
     if (!row) return "Approve the agent first.";
     const until = minutes ? Date.now() + minutes * 60_000 : null;
@@ -394,7 +419,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** How much is kept in all, and for each agent, including deleted ones that left something behind. */
-  async storage() {
+  @request async storage() {
     const names = new Map<string, { name: string; gone: boolean }>();
     // A machine that was never approved has no row any more, only its alert.
     for (const a of this.sql.exec<{ id: string; name: string }>("SELECT DISTINCT agent_id AS id, agent_name AS name FROM alerts").toArray()) names.set(a.id, { name: a.name, gone: true });
@@ -405,7 +430,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** How much of an agent's data to keep: a size, a time, and whichever is reached first. */
-  async limitStorage(id: string, mb: number, days: number, actor: string): Promise<string | null> {
+  @request async limitStorage(id: string, mb: number, days: number, actor: string): Promise<string | null> {
     if (!this.approved(id)) return "No such agent.";
     this.sql.exec("UPDATE agents SET limit_mb = ?, keep_days = ? WHERE id = ?", mb, days, id);
     const row = this.approved(id)!;
@@ -450,7 +475,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Deletes stored data. Issues that are open now stay, and so does what the hub needs to keep its limits. */
-  async purge(id: string, what: string, actor: string): Promise<string | null> {
+  @request async purge(id: string, what: string, actor: string): Promise<string | null> {
     if (what !== "all" && !Object.hasOwn(STORED, what)) return "Unknown data.";
     const row = this.agent(id), gone = !row || row.revoked_at !== null, now = Date.now();
     const name = row?.name ?? this.sql.exec<{ name: string }>("SELECT agent_name AS name FROM alerts WHERE agent_id = ? LIMIT 1", id).toArray()[0]?.name;
@@ -469,13 +494,13 @@ export class Hub extends DurableObject<Env> {
       this.sql.exec("DELETE FROM calls WHERE agent_id = ? AND at < ?", id, gone ? now - 2 * CLOCK_SKEW_MS : keep);
     }
     // The row itself stays: it is how the hub tells a deleted agent to stop for good.
-    if (gone && what === "all") this.sql.exec("UPDATE agents SET status = NULL, ip = NULL, facts = NULL WHERE id = ?", id);
+    if (gone && what === "all") this.sql.exec("UPDATE agents SET status = NULL, ip = NULL, facts = NULL, place = NULL WHERE id = ?", id);
     this.log(actor, "agent.purged", name);
     return null;
   }
 
   /** Asks a connected agent for one of the read-only checks it offers. The machine's own policy decides what those are. */
-  async runCheck(id: string, what: string, actor: string, issue: number | null = null) {
+  @request async runCheck(id: string, what: string, actor: string, issue: number | null = null) {
     const refuse = (error: string) => ({ ok: false as const, error });
     const row = this.approved(id);
     if (!row) return refuse("No such agent.");
@@ -495,7 +520,7 @@ export class Hub extends DurableObject<Env> {
     return { ok: true as const, id: check };
   }
 
-  async check(id: number) {
+  @request async check(id: number) {
     const row = this.sql.exec<CheckRow>("SELECT id, what, actor, at, done_at, ok, output FROM checks WHERE id = ?", id).toArray()[0];
     return row ? showCheck(row) : null;
   }
@@ -514,7 +539,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Hides an issue. It stays hidden until it is resolved and happens again. */
-  async dismissIssue(id: number, actor: string): Promise<string | null> {
+  @request async dismissIssue(id: number, actor: string): Promise<string | null> {
     const row = this.sql.exec<{ name: string }>(
       "SELECT a.name FROM issues i JOIN agents a ON a.id = i.agent_id WHERE i.id = ? AND i.dismissed_at IS NULL", id).toArray()[0];
     if (!row) return "No such issue.";
@@ -526,7 +551,7 @@ export class Hub extends DurableObject<Env> {
 
   // ---- Notifications ----
 
-  async addChannel(channel: Channel, hint: string, kinds: string[], agents: string[], wait: number, page: string, actor: string) {
+  @request async addChannel(channel: Channel, hint: string, kinds: string[], agents: string[], wait: number, page: string, actor: string) {
     const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM channels").one();
     if (n >= MAX_CHANNELS) return { ok: false as const, error: `${MAX_CHANNELS} channels at most.` };
     if (!hasVault(this.env)) return { ok: false as const, error: NO_VAULT };
@@ -548,7 +573,7 @@ export class Hub extends DurableObject<Env> {
     return { ok: true as const, id };
   }
 
-  async filterChannel(id: number, kinds: string[], agents: string[], wait: number, actor: string): Promise<string | null> {
+  @request async filterChannel(id: number, kinds: string[], agents: string[], wait: number, actor: string): Promise<string | null> {
     const row = this.channel(id);
     if (!row) return "No such channel.";
     this.sql.exec("UPDATE channels SET kinds = ?, agents = ?, wait = ? WHERE id = ?", JSON.stringify(cleanKinds(kinds)), JSON.stringify(agents), wait, id);
@@ -556,7 +581,7 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  async deleteChannel(id: number, actor: string): Promise<string | null> {
+  @request async deleteChannel(id: number, actor: string): Promise<string | null> {
     const row = this.channel(id);
     if (!row) return "No such channel.";
     this.sql.exec("DELETE FROM channels WHERE id = ?", id);
@@ -567,7 +592,7 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  async testChannel(id: number): Promise<string | null> {
+  @request async testChannel(id: number): Promise<string | null> {
     const row = this.channel(id);
     if (!row) return "No such channel.";
     return this.sendTo(row, {
@@ -723,7 +748,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Slack wants an answer within 3 seconds, so this only checks who sent it. False if it wasn't Slack. */
-  async slackEvent(time: string, signature: string, raw: string): Promise<boolean> {
+  @request async slackEvent(time: string, signature: string, raw: string): Promise<boolean> {
     for (const row of this.sql.exec<ChannelRow>("SELECT * FROM channels WHERE type = 'slackapp' ORDER BY id").toArray()) {
       const config = await this.open(row);
       if (!config || !(await fromSlack(config.secret!, time, signature, raw))) continue;
@@ -737,7 +762,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** False if it wasn't Telegram. */
-  async telegramUpdate(secret: string, raw: string): Promise<boolean> {
+  @request async telegramUpdate(secret: string, raw: string): Promise<boolean> {
     let known = false;
     // Compared as hashes, so that the time it takes says nothing about the secret.
     const given = await hookSecret(secret);
@@ -767,7 +792,7 @@ export class Hub extends DurableObject<Env> {
 
   private listen(row: ChannelRow, config: Record<string, string>, e: Heard): void {
     const line = this.line(row, config)!;
-    this.ctx.waitUntil(this.heard(row, config, line, e).catch((x) => console.error(line.name, x)));
+    this.ctx.waitUntil(this.heard(row, config, line, e).catch((x) => console.error(line.name, x)).finally(() => this.meter.done()));
   }
 
   /** Someone wrote in the channel. Only answers in a known conversation and messages to the bot are for the hub. */
@@ -778,26 +803,47 @@ export class Hub extends DurableObject<Env> {
     // Slack repeats an event that it thinks got lost, and sends a mention twice: as a mention and as a message.
     if (!this.firstTime(`${line.name}:${row.id}:${e.id}`, Date.now() + DAY_MS)) return;
     if (!config.users!.split(",").includes(e.user)) return void (await line.react(e.id, "stranger"));
+    // Under the list of agents, the conversation belongs to nobody until someone is called.
+    if (talk && !talk.issue_id && !talk.alert_id) talk = undefined;
+    const { tag, text } = readTag(e.text), only = JSON.parse(row.agents) as string[], called = tag ? this.called(tag, only) : undefined;
     // In a chat with only the bot, people just go on writing. That goes on with what they last asked about, for a while.
     if (!talk && !e.root && e.direct && !e.fresh) {
       talk = this.sql.exec<TalkRow>("SELECT * FROM talks WHERE channel_id = ? AND closed = 0 AND asked_at > ? ORDER BY asked_at DESC LIMIT 1", row.id, Date.now() - this.closeAfter).toArray()[0];
+      // Calling someone else is a new conversation, and never goes on with the old one.
+      if (talk && called && (typeof called === "string" || this.partner(talk)?.id !== called.id)) talk = undefined;
     }
     if (e.fresh) talk = undefined;
 
-    const root = talk?.root ?? (line.name === "slack" ? e.root! : e.id), actor = `${line.name}:${e.user}`, { text } = e;
-    const say = async (what: string) => this.belongs(row, (await line.post(what, root, e.id)).id, root);
-    const command = readCommand(text);
-    if (!talk && (command.do === "help" || !text)) return this.help(row, line, undefined, say);
+    const root = talk?.root ?? (line.name === "slack" ? e.root! : e.id), actor = `${line.name}:${e.user}`;
+    let partner = talk && this.partner(talk);
+    const say = async (what: string) => this.belongs(row, (await line.post((partner ? `${line.code(partner.name)}: ` : "") + what, root, e.id)).id, root);
+    /** Says something that belongs to no agent yet. An answer to it may call one. */
+    const lobby = (what: string) => {
+      this.sql.exec("INSERT OR IGNORE INTO talks (channel_id, root, last_at, closed) VALUES (?, ?, ?, 1)", row.id, root, Date.now());
+      return say(what);
+    };
+    const command = readCommand(text), c = line.code;
+    if (command.do === "who") {
+      partner = undefined;
+      return (talk ? say : lobby)(this.who(line, only));
+    }
+    if (typeof called === "string") return partner ? say(line.escape(`This is a conversation with ${partner.name} only, and it did not get that. ${called}`)) : lobby(line.escape(called));
+    if (talk && called && called.id !== partner?.id) {
+      const how = line.name === "slack" ? `mention me in the channel: ${c(`@Libero @${called.name} …`)}` : `write ${c(`/ask @${called.name} …`)}`;
+      return say(`This is a conversation with ${partner ? line.escape(partner.name) : "another agent"} only, so nobody got that. To call ${line.escape(called.name)}, ${how}`);
+    }
+    if (!talk && !called && (command.do === "help" || !text)) return this.help(row, line, undefined, lobby);
     if (!talk) {
-      const agent = this.agentIn(text, JSON.parse(row.agents) as string[]);
-      if (typeof agent === "string") return say(line.escape(agent));
+      const agent = called ?? this.agentIn(text, only);
+      if (typeof agent === "string") return lobby(line.escape(agent));
       const now = Date.now();
       // A question of its own: a thread that is about the agent and not about a report.
       const { id } = this.sql.exec<{ id: number }>(
         "INSERT INTO issues (agent_id, key, title, detail, explanation, count, opened_at, last_at, resolved_at) VALUES (?, ?, ?, '', '', 1, ?, ?, ?) RETURNING id",
-        agent.id, `event:question:${row.id}:${e.id}`, text.slice(0, 120), now, now, now).one();
+        agent.id, `event:question:${row.id}:${e.id}`, text.slice(0, 120) || `A call to ${agent.name}`, now, now, now).one();
       this.sql.exec("INSERT OR REPLACE INTO talks (channel_id, root, issue_id, last_at) VALUES (?, ?, ?, ?)", row.id, root, id, now);
       talk = this.talk(row.id, root)!;
+      partner = agent;
     }
     let issue = talk.issue_id;
     if (!issue) {
@@ -813,7 +859,7 @@ export class Hub extends DurableObject<Env> {
 
     const about = this.issue(issue);
     if (!about) return say("This report was deleted.");
-    if (command.do !== "help" && command.do !== "outcome" && text) this.tellOthers(about, actor, row.id);
+    if (!["help", "outcome", "where"].includes(command.do) && text) this.tellOthers(about, actor, row.id);
     switch (command.do) {
       case "help":
         return this.help(row, line, about, say);
@@ -829,12 +875,21 @@ export class Hub extends DurableObject<Env> {
         const error = await this.addNote(about.agent_id, command.text, "", actor);
         return say(error ?? "Noted. The AI will know next time.");
       }
+      case "wake": {
+        const woken = await this.wakeNow(about.agent_id, actor);
+        return say(line.escape(woken.error ?? woken.note));
+      }
+      case "where": {
+        const agent = this.approved(about.agent_id), lines = agent ? placeLines(...this.neighborhood(agent)) : [];
+        const hint = agent && agent.place && !(JSON.parse(agent.place) as Place).open ? ["The machine doesn't share its neighbors. Its page, under Network, shows how to allow that."] : [];
+        return say(line.escape(lines.length ? ["", ...lines, ...hint].join("\n") : "It has not said yet where it runs."));
+      }
       case "check": {
         const run = await this.threadCheck(issue, command.what, actor); // the answer comes through tell()
         return run.ok ? void (await line.react(e.id, "seen")) : say(line.escape(run.error));
       }
       case "ask": {
-        if (!text) return say(`Write a question, or ${line.code("help")}.`);
+        if (!text) return say(`${line.escape(this.presence(this.approved(about.agent_id)!).text)} Only ${line.escape(partner!.name)} gets what you write here. Write a question, or ${c("help")}.`);
         if (text.length > 4000) return say("Write 4000 characters at most.");
         const seen = line.react(e.id, "seen");
         const error = await threadCall(this.env, this, issue, text, actor); // the answer comes through tell()
@@ -848,24 +903,63 @@ export class Hub extends DurableObject<Env> {
     const agent = about && this.approved(about.agent_id), checks = agent ? this.offered(agent) : [], c = line.code;
     const start = line.name === "slack" ? "Mention me with a question" : `Write ${c("/ask")} and a question`;
     return say([
-      about ? "Ask me anything about this, or write one of these:" : `Answer an alert to talk about it. ${start} to start something new. In an answer, you can also write:`,
+      about ? "Only this agent gets what you write here. Ask anything, or write one of these:" : `Answer an alert to talk about it. Write ${c(line.name === "slack" ? "@Libero who" : "/who")} to see who is online. ${start} to start something new, and call one agent with ${c("@its-name")}. In an answer, you can also write:`,
       `• ${c("mute 2h")}, ${c("unmute")}: hold back this agent's messages`, `• ${c("fixed")}, ${c("expected")}, ${c("false alarm")}: how it ended. Add a reason after a comma.`,
       `• ${c("note: …")}: something lasting about the machine`,
+      `• ${c("where")}: where it runs, and its neighbors`, `• ${c("wake")}: wake it now, if it sleeps between its runs`, `• ${c("who")}: which agents are online`,
       ...(checks.length ? [`• ${c("check …")}: ${checks.slice(0, 20).map(c).join(", ")}`] : about ? [] : [`• ${c("check disk")}: a check that the machine allows`]),
       line.escape(about ? `${row.page}/#/report/${about.id}` : row.page),
     ].join("\n"));
   }
 
+  /** Whom a conversation is with. */
+  private partner(talk: TalkRow): AgentRow | undefined {
+    const [from, id] = talk.issue_id ? ["issues", talk.issue_id] : ["alerts", talk.alert_id];
+    const about = this.sql.exec<{ agent_id: string }>(`SELECT agent_id FROM ${from} WHERE id = ?`, id).toArray()[0];
+    return about && this.approved(about.agent_id);
+  }
+
+  /** The agents that people may talk to in a channel. */
+  private callable(only: string[]): AgentRow[] {
+    return this.sql.exec<AgentRow>("SELECT * FROM agents WHERE approved_at IS NOT NULL AND revoked_at IS NULL ORDER BY name").toArray().filter((a) => !only.length || only.includes(a.id));
+  }
+
+  /** The one agent with this name. Never a similar one: then it says what is wrong. */
+  private called(name: string, only: string[]): AgentRow | string {
+    const agents = this.callable(only), same = agents.filter((a) => a.name.toLowerCase() === name.toLowerCase());
+    return same.find((a) => a.name === name) ?? (same.length === 1 ? same[0]! : same.length ? `Several agents are called that. Write it exactly: ${same.map((a) => a.name).join(", ")}`
+      : agents.length ? `There is no agent called ${name}. You can call: ${agents.slice(0, 30).map((a) => a.name).join(", ")}` : "There is no agent to call yet.");
+  }
+
+  private presence(a: AgentRow): { online: boolean; icon: string; text: string } {
+    const now = Date.now(), state = this.stateOf(a, now), status = a.status ? (JSON.parse(a.status) as Status) : null, seen = a.last_seen === null ? "never heard" : `last heard ${since(now - a.last_seen)}`;
+    if (state !== "online") return { online: false, icon: "⚫", text: `${state === "offline" ? "Offline" : "Not responding"}, ${seen}.` };
+    if (status?.every_s) return { online: true, icon: "💤", text: `Asleep between runs, every ${Math.round(status.every_s / 60)} minutes.${a.wake ? " It can be woken." : ""}` };
+    return { online: true, icon: "🟢", text: `Online${status?.uptime_s != null ? `, up ${days(status.uptime_s)}` : ""}.` };
+  }
+
+  /** Who is there, and how to call one. */
+  private who(line: Line, only: string[]): string {
+    const agents = this.callable(only).map((a) => ({ a, ...this.presence(a) })).sort((x, y) => Number(y.online) - Number(x.online)), c = line.code, now = Date.now();
+    if (!agents.length) return "There is no agent yet.";
+    const first = c(`@${agents[0]!.a.name} how are you?`);
+    return [
+      `${agents.filter((x) => x.online).length} of ${agents.length} available:`,
+      ...agents.slice(0, 40).map(({ a, icon, text }) => `${icon} ${c(`@${a.name}`)} ${text}${a.muted_until && a.muted_until > now ? " Muted." : ""}`),
+      ...(agents.length > 40 ? [`and ${agents.length - 40} more`] : []),
+      `To call one, answer here with its name first, such as ${first} Only that one gets it.`,
+    ].join("\n");
+  }
+
   /** Which agent a new question is about: the one it names, or the only one there is. Otherwise, what to ask back. */
   private agentIn(text: string, only: string[]): AgentRow | string {
-    const agents = this.sql.exec<AgentRow>("SELECT * FROM agents WHERE approved_at IS NOT NULL AND revoked_at IS NULL ORDER BY name").toArray()
-      .filter((a) => !only.length || only.includes(a.id));
+    const agents = this.callable(only);
     if (!agents.length) return "There is no agent to ask yet.";
     const words = ` ${text.toLowerCase().replace(/[^a-z0-9._-]+/g, " ")} `.replace(/[.]+ /g, " ");
     const named = agents.filter((a) => words.includes(` ${a.name.toLowerCase()} `));
     if (named.length === 1) return named[0]!;
     if (agents.length === 1) return agents[0]!;
-    return `Which one is this about? Ask again with one name: ${(named.length ? named : agents).slice(0, 30).map((a) => a.name).join(", ")}`;
+    return `Which one is this for? Nobody got it yet. Answer with @ and one name, and your question: ${(named.length ? named : agents).slice(0, 30).map((a) => a.name).join(", ")}`;
   }
 
   /** Brings an answer to the conversation where this was asked last. */
@@ -877,7 +971,10 @@ export class Hub extends DurableObject<Env> {
       if (!line) return;
       this.sql.exec("UPDATE talks SET last_at = ?, closed = 0 WHERE channel_id = ? AND root = ?", Date.now(), t.channel_id, t.root);
       if (t.closed) await line.react(t.root, "closed", true);
-      const { error, id } = await line.post(text(line), t.root, t.asked ?? undefined);
+      // Always says who is talking, and whether that is from memory.
+      const agent = this.partner(t), here = agent && this.presence(agent);
+      const from = agent ? `${line.code(agent.name)}${here!.online ? "" : ` (${here!.text.slice(0, -1).toLowerCase()})`}: ` : "";
+      const { error, id } = await line.post(from + text(line), t.root, t.asked ?? undefined);
       if (error) this.sql.exec("UPDATE channels SET last_error = ? WHERE id = ?", error, row.id);
       else this.belongs(row, id, t.root);
       await this.schedule(Date.now() + this.closeAfter);
@@ -956,13 +1053,24 @@ export class Hub extends DurableObject<Env> {
   /** Everything the hub does later runs from one alarm. */
   private async schedule(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    if (current !== null && current <= at) return;
+    this.sql.written++; // that is how Cloudflare counts it
+    await this.ctx.storage.setAlarm(at);
   }
 
   // ---- State for the page ----
 
+  /** Requests that the Worker answered by itself. It says so now and then, because each time is a request too. */
+  @again async unseen(n: number): Promise<void> {
+    this.meter.add({ worker: n });
+  }
+
+  @request async usage() {
+    return this.meter.report();
+  }
+
   /** One agent's past, for its own page. */
-  async history(id: string, days: number) {
+  @request async history(id: string, days: number) {
     const span = days === 7 || days === 30 ? days : 1, step = { 1: BUCKET_MS, 7: 6 * BUCKET_MS, 30: 24 * BUCKET_MS }[span];
     const metrics = this.sql.exec<{ at: number; mem: number | null; disk: number | null; load: number | null }>(
       "SELECT at - at % ?1 AS at, MAX(mem) AS mem, MAX(disk) AS disk, MAX(load) AS load FROM metrics WHERE agent_id = ?2 AND at >= ?3 GROUP BY 1 ORDER BY 1",
@@ -971,19 +1079,20 @@ export class Hub extends DurableObject<Env> {
       "SELECT id, what, actor, at, done_at, ok, output FROM checks WHERE agent_id = ? ORDER BY id DESC", id).toArray().map(showCheck);
     const issues = this.sql.exec<{ id: number; title: string; detail: string; explanation: string; count: number; opened_at: number; resolved_at: number | null; dismissed_at: number | null; outcome: string | null }>(
       "SELECT id, title, detail, explanation, count, opened_at, resolved_at, dismissed_at, outcome FROM issues WHERE agent_id = ? AND key NOT LIKE 'event:%' AND (resolved_at IS NOT NULL OR dismissed_at IS NOT NULL) ORDER BY id DESC LIMIT 30", id).toArray();
-    return { issues, checks, metrics, step, stored: this.stored(id), notes: this.notes(id) };
+    const row = this.approved(id), near = row && this.neighborhood(row);
+    return { issues, checks, metrics, step, stored: this.stored(id), notes: this.notes(id), place: near ? { ...near[0].place, ip: row.ip, at: row.place_at, ...around(...near) } : null };
   }
 
-  async state() {
+  /** `unseen` is how many requests the Worker answered without the hub since it last said so. */
+  @request async state(unseen = 0) {
+    this.meter.add({ worker: unseen });
     const now = Date.now();
     this.tidy(now);
     const agents = this.sql
       .exec<AgentRow>("SELECT * FROM agents WHERE revoked_at IS NULL ORDER BY name")
       .toArray()
       .map((a) => {
-        const connected = this.ctx.getWebSockets(a.id).some((ws) => attachment(ws)?.authed);
-        const status = a.status ? (JSON.parse(a.status) as Status) : null;
-        const fresh = a.last_seen !== null && now - a.last_seen < (status?.every_s ? this.silentAfter(a) : STALE_AFTER_MS);
+        const connected = this.connected(a.id), status = a.status ? (JSON.parse(a.status) as Status) : null;
         const today = this.sql
           .exec<{ calls: number; input: number; output: number; spent: number; latency: number | null }>(
             `SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens), 0) AS input, COALESCE(SUM(output_tokens), 0) AS output,
@@ -1000,8 +1109,7 @@ export class Hub extends DurableObject<Env> {
           connected_at: connected ? a.connected_at : null,
           ip: a.ip,
           last_seen: a.last_seen,
-          // A dead network can leave a socket looking open, so a late heartbeat overrides it.
-          state: a.approved_at === null ? "pending" : !(connected || (status?.every_s && fresh)) ? "offline" : fresh ? "online" : "not responding",
+          state: this.stateOf(a, now),
           status,
           facts: a.facts ? (JSON.parse(a.facts) as unknown) : null,
           runs: a.runs ? (JSON.parse(a.runs) as unknown) : {},
@@ -1044,7 +1152,28 @@ export class Hub extends DurableObject<Env> {
       id: c.id, type: c.type, hint: c.hint, kinds: JSON.parse(c.kinds) as string[], agents: JSON.parse(c.agents) as string[],
       last_error: c.last_error, last_ok_at: c.last_ok_at, wait: c.wait,
     }));
-    return { now, agents, enrolling, issues, events, alerts, channels };
+    return { now, agents, enrolling, issues, events, alerts, channels, usage: this.meter.today(now) };
+  }
+
+  private connected(id: string): boolean {
+    return this.ctx.getWebSockets(id).some((ws) => attachment(ws)?.authed);
+  }
+
+  private stateOf(a: AgentRow, now = Date.now()): "pending" | "offline" | "online" | "not responding" {
+    if (a.approved_at === null) return "pending";
+    const every = a.status ? (JSON.parse(a.status) as Status).every_s : null;
+    const fresh = a.last_seen !== null && now - a.last_seen < (every ? this.silentAfter(a) : STALE_AFTER_MS);
+    // A dead network can leave a socket looking open, so a late heartbeat overrides it.
+    return !(this.connected(a.id) || (every && fresh)) ? "offline" : fresh ? "online" : "not responding";
+  }
+
+  private known(row: AgentRow): Known {
+    return { id: row.id, name: row.name, ip: row.ip, place: row.place ? (JSON.parse(row.place) as Place) : null };
+  }
+
+  /** An agent and all the others, to find out which of them are close to it. */
+  private neighborhood(row: AgentRow): [Known, Known[]] {
+    return [this.known(row), this.sql.exec<AgentRow>("SELECT * FROM agents WHERE approved_at IS NOT NULL AND revoked_at IS NULL AND id != ? ORDER BY name", row.id).toArray().map((a) => this.known(a))];
   }
 
   private approvalOutcome(alert: { agent_id: string; title: string; detail: string }) {
@@ -1057,7 +1186,7 @@ export class Hub extends DurableObject<Env> {
 
   // ---- Agent ----
 
-  async enroll(origin: string, code: string, agent: { publicKey: string; boxKey: string; signature: string; platform: string }) {
+  @request async enroll(origin: string, code: string, agent: { publicKey: string; boxKey: string; signature: string; platform: string }) {
     const { publicKey, boxKey, signature } = agent;
     const refused = { ok: false as const, error: "enrollment refused" };
     // The signature proves that the caller holds the private key it is registering.
@@ -1090,7 +1219,7 @@ export class Hub extends DurableObject<Env> {
     return { ok: true as const, agent_id: id, name };
   }
 
-  async fetch(request: Request): Promise<Response> {
+  @request async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("expected a websocket", { status: 426 });
     }
@@ -1118,7 +1247,7 @@ export class Hub extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
+  @counted({ messages: 1 }) async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     const state = attachment(ws);
     const msg = parse(data);
     if (!state || !msg) return close(ws, CLOSE_BAD_MESSAGE, "bad message");
@@ -1127,7 +1256,11 @@ export class Hub extends DurableObject<Env> {
     if (msg.type === "check_result") return this.saveCheck(ws, state.agentId, msg);
     if (msg.type !== "status") return close(ws, CLOSE_BAD_MESSAGE, "unknown message type");
     const row = this.approved(state.agentId);
-    if (row) this.saveStatus(row, msg);
+    if (!row) return;
+    this.saveStatus(row, msg);
+    // Agents send this when they connect and when it changed.
+    const place = cleanPlace(msg.place), text = place && JSON.stringify(place);
+    if (text && text !== row.place) this.sql.exec("UPDATE agents SET place = ?, place_at = ? WHERE id = ?", text, Date.now(), row.id);
   }
 
   private saveStatus(row: AgentRow, msg: Record<string, unknown>): void {
@@ -1263,7 +1396,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** One wake-up of a scheduled agent: it says what it found, and learns what to do. */
-  async report(req: SignedCall, text: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  @request async report(req: SignedCall, text: string): Promise<{ status: number; body: Record<string, unknown> }> {
     const who = await this.caller("libero-report-v1", req);
     if (!("row" in who)) return { status: who.status, body: { error: who.error } };
     const msg = parse(text), key = msg?.wake ? readWakeKey(msg.wake) : null;
@@ -1290,7 +1423,7 @@ export class Hub extends DurableObject<Env> {
       this.putIssues(row, array(done.issues, MAX_JOB_ISSUES), { job: done.job, partial: done.partial === true, unsure: array(done.unsure, 100) });
       runs[done.job] = now;
     }
-    if (array(msg.done, 1).length) this.sql.exec("UPDATE agents SET runs = ? WHERE id = ?", JSON.stringify(runs), row.id);
+    if (array(msg.done, 1).length) this.sql.exec("UPDATE agents SET runs = ?, run_asked = NULL WHERE id = ?", JSON.stringify(runs), row.id);
 
     if (assigned.has("aws-live")) {
       for (const e of array(msg.events, 10)) {
@@ -1342,7 +1475,7 @@ export class Hub extends DurableObject<Env> {
   // ---- Model calls ----
 
   /** Checks the agent's signature, model and credit, and sets aside the most the call could cost. */
-  async startCall(req: SignedCall, issueKey: string) {
+  @request async startCall(req: SignedCall, issueKey: string) {
     const refuse = (status: number, error: string) => ({ ok: false as const, status, error });
     if (!/^[A-Za-z0-9_-]{22,64}$/.test(req.nonce)) return refuse(401, "bad signature");
     const key = this.agent(req.agentId)?.public_key ?? "";
@@ -1384,7 +1517,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Replaces the amount set aside with the real cost. */
-  async finishCall(id: number, r: { charged: boolean; input: number; output: number; latency: number }): Promise<void> {
+  @again async finishCall(id: number, r: { charged: boolean; input: number; output: number; latency: number }): Promise<void> {
     const row = this.sql.exec<{ model: string }>("SELECT model FROM calls WHERE id = ?", id).toArray()[0];
     if (!row) return;
     this.sql.exec("UPDATE calls SET cost_usd = ?, input_tokens = ?, output_tokens = ?, latency_ms = ? WHERE id = ?",
@@ -1436,19 +1569,19 @@ export class Hub extends DurableObject<Env> {
   }
 
   private caseOf(issue: IssueRow, agent: { name: string; status: string | null }): Case {
-    const s = agent.status ? (JSON.parse(agent.status) as Status) : null;
+    const s = agent.status ? (JSON.parse(agent.status) as Status) : null, row = this.approved(issue.agent_id);
     const before = this.sql.exec<Before>(
       "SELECT at, kind, title FROM alerts WHERE agent_id = ? AND at BETWEEN ? AND ? AND issue_id IS NOT ? AND kind NOT IN ('approval', 'activity') ORDER BY id DESC LIMIT 8",
       issue.agent_id, issue.opened_at - DAY_MS, issue.opened_at, issue.id).toArray();
     return {
       ...issue, agent: agent.name, machine: [s?.hostname, s?.os, s?.arch, s?.account].filter(Boolean).join(", "),
       evidence: issue.evidence ? (JSON.parse(issue.evidence) as Evidence) : null, snapshot: issue.snapshot ? (JSON.parse(issue.snapshot) as Snapshot) : null,
-      before, ...this.earlier(issue.agent_id, issue.key, issue.id), notes: this.notes(issue.agent_id).slice(0, 20).map((n) => n.text),
+      before, place: row ? placeLines(...this.neighborhood(row)) : [], ...this.earlier(issue.agent_id, issue.key, issue.id), notes: this.notes(issue.agent_id).slice(0, 20).map((n) => n.text),
     };
   }
 
   /** One report with everything that is known about it. */
-  async thread(id: number, page: string) {
+  @request async thread(id: number, page: string) {
     const issue = this.issue(id);
     if (!issue) return null;
     const row = this.agent(issue.agent_id);
@@ -1474,7 +1607,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Other alerts, such as a restart, get a thread when someone opens one. */
-  async threadOfAlert(id: number) {
+  @request async threadOfAlert(id: number) {
     const a = this.sql.exec<{ at: number; kind: Kind; agent_id: string; issue_id: number | null; title: string; detail: string }>("SELECT * FROM alerts WHERE id = ?", id).toArray()[0];
     if (!a || a.kind === "approval") return { ok: false as const, error: "This alert has no thread." };
     if (a.issue_id && this.issue(a.issue_id)) return { ok: true as const, id: a.issue_id };
@@ -1486,7 +1619,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Takes the owner's message and gets the question for the model ready. Without a text, the model looks at the last check. */
-  async ask(id: number, text: string, actor: string) {
+  @request async ask(id: number, text: string, actor: string) {
     const refuse = (error: string) => ({ ok: false as const, error });
     const issue = this.issue(id), row = issue && this.approved(issue.agent_id);
     if (!issue) return refuse("This report is gone.");
@@ -1588,18 +1721,23 @@ export class Hub extends DurableObject<Env> {
     return { ...q, issue, call, last: look.rounds >= MAX_ROUNDS };
   }
 
-  private async wakeUp(row: AgentRow, issue: number): Promise<void> {
+  /** Wakes the function in AWS. Returns what went wrong. */
+  private async callUp(row: AgentRow): Promise<string | null> {
     const text = row.wake && (await unseal(this.env, `wake:${row.id}`, row.wake));
     const error = text ? await wake(this.env, JSON.parse(text) as WakeKey) : hasVault(this.env) ? "The agent has not sent its wake-up key yet." : NO_VAULT;
     this.sql.exec("UPDATE agents SET wake_at = ?, wake_error = ? WHERE id = ?", Date.now(), error, row.id);
     // A key that can't be opened any more is asked for again.
     if (row.wake && !text) this.sql.exec("UPDATE agents SET wake = NULL, wake_id = NULL WHERE id = ?", row.id);
-    const every = Math.round(((JSON.parse(row.status!) as Status).every_s ?? 600) / 60);
+    return error;
+  }
+
+  private async wakeUp(row: AgentRow, issue: number): Promise<void> {
+    const error = await this.callUp(row), every = Math.round(((JSON.parse(row.status!) as Status).every_s ?? 600) / 60);
     if (error && this.askedInChat(issue)) this.tell(issue, () => `I can't wake the agent in AWS right now, so the answer comes with its next run, within ${every} minutes.`);
   }
 
   /** What the agent found. Returns the questions that can go on now. */
-  async lookedUp(req: SignedCall, text: string): Promise<{ ok: true; next: Question[] } | { ok: false; status: number; error: string }> {
+  @request async lookedUp(req: SignedCall, text: string): Promise<{ ok: true; next: Question[] } | { ok: false; status: number; error: string }> {
     const who = await this.caller("libero-lookups-v1", req);
     if (!("row" in who)) return { ok: false, status: who.status, error: who.error };
     // No awaits from here on, so nothing is handled twice.
@@ -1630,10 +1768,11 @@ export class Hub extends DurableObject<Env> {
     return { ok: true, next };
   }
 
-  /** What an agent should look up now. Only for the agent that just proved who it is. */
-  async wanted(agent: string): Promise<{ id: string; name: string; input: string }[]> {
-    const row = this.approved(agent), now = Date.now(), out: { id: string; name: string; input: string }[] = [];
-    if (!row || !this.canLook(row)) return out;
+  /** What an agent should look up now, and whether someone asked for a full run. Only for the agent that just proved who it is. */
+  @again async wanted(agent: string): Promise<{ lookups: { id: string; name: string; input: string }[]; run: boolean }> {
+    const row = this.approved(agent), now = Date.now(), out: { id: string; name: string; input: string }[] = [], run = !!row?.run_asked;
+    if (run) this.sql.exec("UPDATE agents SET run_asked = NULL WHERE id = ?", agent);
+    if (!row || !this.canLook(row)) return { lookups: out, run };
     for (const look of this.sql.exec<LookRow>("SELECT * FROM looks WHERE agent_id = ? ORDER BY at", agent).toArray()) {
       const wants = JSON.parse(look.wants) as Want[];
       for (const w of wants) {
@@ -1643,7 +1782,7 @@ export class Hub extends DurableObject<Env> {
       }
       this.sql.exec("UPDATE looks SET wants = ? WHERE issue_id = ?", JSON.stringify(wants), look.issue_id);
     }
-    return out;
+    return { lookups: out, run };
   }
 
   /** Questions that nobody came back for. */
@@ -1654,7 +1793,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Takes what the model said. Returns the next question if it wanted to look something up and that is there already. */
-  async answered(id: number, model: string, checks: string[], content: Block[] | null, awake = false): Promise<Question | null> {
+  @again async answered(id: number, model: string, checks: string[], content: Block[] | null, awake = false): Promise<Question | null> {
     const look = this.look(id);
     if (look && content?.some((b) => b.type === "tool_use" && isLookup(b.name)) && look.rounds < MAX_ROUNDS) return this.lookFor(look, content, awake);
     if (!content) this.finish(id, model, { error: "The AI did not answer. Try again in a minute." });
@@ -1682,7 +1821,7 @@ export class Hub extends DurableObject<Env> {
       ...(offers?.note ? [`To keep this, write ${l.code(`note: ${offers.note}`)}`] : [])].join("\n"));
   }
 
-  async threadCheck(id: number, what: string, actor: string) {
+  @request async threadCheck(id: number, what: string, actor: string) {
     const issue = this.issue(id);
     if (!issue) return { ok: false as const, error: "This report is gone." };
     this.reacted(id);
@@ -1691,7 +1830,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** How it ended, in the owner's words. What was expected or false needs no more attention, so it is hidden as well. */
-  async setOutcome(id: number, outcome: string, note: string, actor: string, from = 0): Promise<string | null> {
+  @request async setOutcome(id: number, outcome: string, note: string, actor: string, from = 0): Promise<string | null> {
     const issue = this.issue(id);
     if (!issue) return "This report is gone.";
     if (!(OUTCOMES as readonly string[]).includes(outcome)) return "Unknown outcome.";
@@ -1704,7 +1843,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Something lasting that the owner knows about a machine. Only people write here. */
-  async addNote(agent: string, text: string, quiet: string, actor: string): Promise<string | null> {
+  @request async addNote(agent: string, text: string, quiet: string, actor: string): Promise<string | null> {
     const row = this.approved(agent);
     if (!row) return "No such agent.";
     if (!text || text.length > 500) return "Write a note of 500 characters at most.";
@@ -1721,7 +1860,7 @@ export class Hub extends DurableObject<Env> {
     return null;
   }
 
-  async deleteNote(id: number, actor: string): Promise<string | null> {
+  @request async deleteNote(id: number, actor: string): Promise<string | null> {
     const note = this.sql.exec<{ agent_id: string }>("SELECT agent_id FROM notes WHERE id = ?", id).toArray()[0];
     if (!note) return "No such note.";
     this.sql.exec("DELETE FROM notes WHERE id = ?", id);
@@ -1750,7 +1889,7 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec("DELETE FROM agents WHERE approved_at IS NULL AND revoked_at IS NULL AND created_at < ?", now - PENDING_TTL_MS);
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
+  @counted({}) async webSocketClose(ws: WebSocket): Promise<void> {
     const state = attachment(ws);
     if (!state?.authed) return;
     ws.serializeAttachment({ ...state, authed: false });
@@ -1766,7 +1905,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Drops sockets that never proved who they are, sends alerts, looks for silent agents and tidies old rows. */
-  async alarm(): Promise<void> {
+  @counted({ alarms: 1 }) async alarm(): Promise<void> {
     const now = Date.now();
     let next = Infinity;
     for (const ws of this.ctx.getWebSockets()) {
@@ -1786,6 +1925,7 @@ export class Hub extends DurableObject<Env> {
       next = Math.min(next, now + SWEEP_MS);
     }
     this.tidy(now);
+    this.meter.tidy(now);
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
     this.sql.exec("DELETE FROM talks WHERE last_at < ?", now - 90 * DAY_MS);
     this.sql.exec("DELETE FROM talk_messages WHERE NOT EXISTS (SELECT 1 FROM talks t WHERE t.channel_id = talk_messages.channel_id AND t.root = talk_messages.root)");
@@ -1840,6 +1980,10 @@ const fromChat = (actor: string | undefined): boolean => /^(slack|telegram):/.te
 function days(seconds: number): string {
   const [n, unit] = seconds >= 172_800 ? [seconds / 86_400, "days"] : seconds >= 7200 ? [seconds / 3600, "hours"] : [Math.max(1, seconds / 60), "minutes"];
   return `about ${Math.floor(n as number)} ${unit}`;
+}
+
+function since(ms: number): string {
+  return ms < 60_000 ? "less than a minute ago" : `${days(ms / 1000)} ago`;
 }
 
 /** How the machine was when something was reported. */

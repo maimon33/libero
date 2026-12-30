@@ -88,10 +88,22 @@ Answer in the thread of an alert:
 | `mute 2h`, `mute 30m`, `mute 1d`, `unmute` | Holds back that agent's messages |
 | `fixed`, `expected, planned work`, `false alarm` | Closes the report, and tells the other channels that got the alert. The AI knows it next time |
 | `note: web-old is a backup` | Remembers something lasting about the machine |
+| `where` | Where it runs: cloud, addresses, and its [neighbors](hub.md#where-an-agent-runs) if the machine shares them |
+| `wake` | Wakes an AWS agent now, and has it run all its jobs. The other agents are always awake while they are online |
+| `who` | Which agents are online |
 | `help` | Shows this list, with the checks that you can run |
 
-To ask something that isn't about an alert, mention the bot in the channel: `@Libero how is web-1 doing?` With more than one
-agent, name the one you mean.
+### Call one agent
+
+Write `@Libero who` in the channel. The bot lists every agent, and whether it is online, asleep or silent. Then call one in
+that thread, with its name first: `@web-1 how are you?` You can also call it directly in the channel:
+`@Libero @web-1 how are you?`
+
+**One thread is one agent.** From the first call on, everything in that thread goes only to that agent, and each answer
+starts with its name. If you call another agent there, or misspell a name, nobody gets the message and the bot says so.
+If the agent is offline, the answer says that too, because it then rests on what the hub knew last.
+
+A question without a name, such as `@Libero how is web-1 doing?`, works if it mentions one agent or if you have only one.
 
 For an AWS account, the AI can look up costs, instances, metrics and more while it answers, such as
 `@Libero prod-aws why did costs jump yesterday?` That is off until you allow it: [Questions](aws.md#questions).

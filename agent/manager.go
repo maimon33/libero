@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -56,6 +57,7 @@ type manager struct {
 	job     string // what the page shows
 	secrets map[string]string
 	stop    func()
+	where   *place
 }
 
 func newManager(id identity, p policy, dir string) *manager {
@@ -139,6 +141,33 @@ func (m *manager) status() status {
 	s.Job, s.ConfigVersion, s.Checks = m.job, m.cfg.Version, m.policy.checks()
 	s.Allows = m.policy.Jobs
 	return s
+}
+
+// placer finds out where this machine is and what is around it, now and then.
+func (m *manager) placer(ctx context.Context) {
+	for {
+		p := findPlace(ctx, m.policy)
+		m.mu.Lock()
+		m.where = &p
+		m.mu.Unlock()
+		if !wait(ctx, placeEvery) {
+			return
+		}
+	}
+}
+
+// placeIfNew returns the place as JSON, or nil if the hub was told the same already.
+func (m *manager) placeIfNew(told []byte) []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.where == nil {
+		return nil
+	}
+	data, err := json.Marshal(m.where)
+	if err != nil || bytes.Equal(data, told) {
+		return nil
+	}
+	return data
 }
 
 func (m *manager) saver(ctx context.Context) {

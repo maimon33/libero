@@ -18,13 +18,13 @@ const allowUsage = `usage: liberod allow [--policy FILE] JOB [OPTIONS]
   liberod allow logs [--unit SERVICE]... [--file PATH]...
   liberod allow docker [--docker ADDRESS]
   liberod allow kubernetes
-  liberod allow checks NAME... [--unit SERVICE]...   disk, processes, ports, service, logs`
+  liberod allow checks NAME... [--unit SERVICE]...   disk, processes, ports, network, service, logs`
 
 var (
 	unitName = regexp.MustCompile(`^[A-Za-z0-9@_][A-Za-z0-9@._:-]{0,100}$`)
 	siteName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.:-]{0,200}[A-Za-z0-9])?$`)
 	allJobs  = []string{"system", "websites", "logs", "docker", "kubernetes"}
-	allCheck = []string{"disk", "processes", "ports", "service", "logs"}
+	allCheck = []string{"disk", "processes", "ports", "network", "service", "logs"}
 )
 
 // allow adds to this machine's policy. Only root can write that file, so only root can use it. It never

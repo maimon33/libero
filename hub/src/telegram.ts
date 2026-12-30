@@ -53,7 +53,7 @@ export function telegramLine(env: Env, config: Record<string, string>): Line {
 export const hookSecret = async (token: string) => hex(await sha256(`libero-telegram-v1\n${token}`));
 
 const COMMANDS = {
-  ask: "Ask the AI something new", check: "Run a check, such as: disk", mute: "Hold messages back, such as: 2h", unmute: "Send messages again",
+  who: "Which agents are online", ask: "Ask something new. To call one agent: @its-name first", wake: "Wake an agent now", where: "Where an agent runs, and its neighbors", check: "Run a check, such as: disk", mute: "Hold messages back, such as: 2h", unmute: "Send messages again",
   fixed: "Close a report: it is fixed", expected: "Close a report: it was expected", falsealarm: "Close a report: it was nothing", note: "Remember something about the machine", help: "What you can do here",
 };
 

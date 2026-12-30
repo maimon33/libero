@@ -13,7 +13,7 @@ import (
 // hub can't change it, so a hub that is broken into can't read more than is listed here.
 type policy struct {
 	Jobs         []string `json:"jobs"`          // system, logs, docker, kubernetes, websites
-	Checks       []string `json:"checks"`        // disk, processes, ports, and service and logs for each of log_units
+	Checks       []string `json:"checks"`        // disk, processes, ports, network, and service and logs for each of log_units
 	LogFiles     []string `json:"log_files"`     // patterns such as /var/log/nginx/*.log
 	LogUnits     []string `json:"log_units"`     // systemd services, such as nginx
 	PrivateSites []string `json:"private_sites"` // hosts on private addresses that the websites job may open

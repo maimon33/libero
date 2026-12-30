@@ -86,6 +86,9 @@ It only reads. If you ask it to fix something, it gives you the command to run.
 which asks the hub what to look up, does that, and stays until the AI has its answer. If the hub can't wake it, its next
 scheduled run brings the answer. The agent's page shows whether the last wake-up worked.
 
+**Wake it any time.** With the same key, **Wake it now** on the agent's page, or `wake` in Slack or Telegram, starts the
+function and has it run all its jobs at once. Without **Questions** there is no key, so it does that at its next run.
+
 **Limits.** One question may look 5 times, for 8 things in all, and 5 of them may be cost lookups. AWS charges $0.01 for
 each cost lookup. You choose how many are allowed a day, 50 at first, so $0.50. The same one is not bought twice within
 an hour.

@@ -119,6 +119,7 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
     <div data-tab="issues" class="tabbed"><div id="a-issues"></div><div id="a-past"></div></div>
     <div data-tab="jobs" class="tabbed"><div id="a-forms"></div><div id="a-checks"></div></div>
     <div data-tab="ai" class="tabbed"><div id="a-ai"></div><div id="a-notes"></div></div>
+    <div data-tab="network" class="tabbed"><div id="a-place"></div></div>
     <div data-tab="manage" class="tabbed"><div id="a-facts"></div><div id="a-stored"></div><div id="a-secrets"></div><div id="a-end"></div></div>
   </section>
 
@@ -150,6 +151,7 @@ pre { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border-radius
       <div id="ch-add" class="card" hidden></div>
     </div>
     <div data-tab="storage" class="tabbed"><p id="st-note" class="dim"></p><div id="storage" class="card list"></div></div>
+    <div data-tab="cloudflare" class="tabbed"><div id="cf"></div></div>
     <div data-tab="activity" class="tabbed"><p class="dim">What people and agents did here. The last 50 are shown.</p><div id="events" class="card list"></div></div>
   </section>
 </main>
@@ -188,11 +190,11 @@ const TARGETS = {
 const JOBS = { system: "System monitor", logs: "Log watcher", docker: "Docker watcher", kubernetes: "Kubernetes watcher", websites: "Website monitor", "aws-live": "AWS live alerts", "aws-security": "AWS security", "aws-costs": "AWS costs", "aws-resources": "AWS resources", "aws-ask": "AWS questions" };
 const isAws = (a) => a.status?.platform === "aws";
 const jobNames = (a) => a.assignment.jobs.map((j) => JOBS[j.job]).join(", ") || "No job yet";
-const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of", logs: "Last logs of" };
+const CHECKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", network: "Network and neighbors", service: "Status of", logs: "Last logs of" };
 const checkName = (what) => { const i = what.indexOf(":"); return i < 0 ? CHECKS[what] || what : `${CHECKS[what.slice(0, i)] || what.slice(0, i)} ${what.slice(i + 1)}`; };
 const KINDS = { issue: "New issue", resolved: "Issue over", offline: "Agent went silent", online: "Agent is back", approval: "New agent", credit: "AI credit used up", restart: "Machine restarted", outdated: "Agent out of date" };
 const ALL_KINDS = { ...KINDS, activity: "Normal activity" }; // the last one is never sent
-const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "asked for a full run of", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "issue.outcome": "closed a report of", "note.added": "added a note about", "note.deleted": "deleted a note about", "wake.set": "sent the wake-up key of", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
+const ACTIONS = { "enrollment.created": "created a code for", "agent.enrolled": "enrolled", "agent.connected": "connected", "agent.disconnected": "disconnected", "agent.revoked": "deleted", "agent.approved": "approved", "agent.rejected": "rejected", "agent.assigned": "changed the job of", "secret.set": "set a secret for", "secret.deleted": "deleted a secret of", "agent.purged": "deleted stored data of", "agent.trimmed": "deleted the oldest data of", "agent.storage": "changed the storage limits of", "agent.run": "woke", "agent.muted": "muted", "agent.unmuted": "unmuted", "check.run": "ran a check on", "issue.dismissed": "dismissed an issue on", "issue.outcome": "closed a report of", "note.added": "added a note about", "note.deleted": "deleted a note about", "wake.set": "sent the wake-up key of", "channel.added": "added notifications by", "channel.changed": "changed notifications by", "channel.deleted": "removed notifications by" };
 let last = null;
 
 // ---- Keys: the fingerprint and sealed secrets are worked out here, in your browser ----
@@ -268,7 +270,7 @@ async function refresh() {
 }
 
 // ---- Views. draw() runs on every refresh and leaves forms alone; open() runs when a view opens. ----
-const AGENT_TABS = { overview: "Overview", issues: "Issues", jobs: "Jobs", ai: "AI and memory", manage: "Manage" }, SETTINGS_TABS = { notifications: "Notifications", storage: "Storage", activity: "Activity" };
+const AGENT_TABS = { overview: "Overview", issues: "Issues", jobs: "Jobs", ai: "AI and memory", network: "Network", manage: "Manage" }, SETTINGS_TABS = { notifications: "Notifications", storage: "Storage", cloudflare: "Cloudflare use", activity: "Activity" };
 const route = () => {
   const [, v = "", a = "", b = ""] = location.hash.split("/"), view = ["alerts", "settings", "agent", "report"].includes(v) ? v : "home";
   return { view, id: view === "settings" ? "" : a, tab: view === "agent" ? (Object.hasOwn(AGENT_TABS, b) ? b : "overview") : view === "settings" ? (Object.hasOwn(SETTINGS_TABS, a) ? a : "notifications") : "" };
@@ -309,9 +311,9 @@ async function open() {
   if (!last) return;
   // Going to another tab of the same page keeps what was typed there.
   if (page !== opened) {
-    if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past", "a-recent"]) $(x).replaceChildren(); $("a-history").dataset.at = ""; $("a-checks").dataset.offer = ""; buildAgent(id); drawPast(id); }
+    if (view === "agent") { for (const x of ["a-history", "a-stored", "a-checks", "a-notes", "a-past", "a-recent", "a-place"]) $(x).replaceChildren(); $("a-history").dataset.at = ""; $("a-checks").dataset.offer = ""; buildAgent(id); drawPast(id); }
     if (view === "report") { report = null; for (const x of ["r-head", "r-facts", "r-talk", "r-ask", "r-end"]) $(x).replaceChildren(); $("r-talk").dataset.key = ""; }
-    if (view === "settings") { editing = null; closeSetup(); drawStorage(); }
+    if (view === "settings") { editing = null; closeSetup(); drawStorage(); drawCloudflare(); }
   }
   opened = page;
   await draw();
@@ -345,12 +347,13 @@ async function drawHome() {
   const approvals = await Promise.all(pending.map(approvalCard));
   if (s !== last) return; // something newer was drawn meanwhile
   const loud = s.issues.filter((x) => !x.quiet), quiet = s.issues.length - loud.length;
-  const needs = pending.length + loud.length + silent.length;
+  const needs = pending.length + loud.length + silent.length + (s.usage.near.length ? 1 : 0);
   const sum = (f) => active.reduce((n, a) => n + f(a), 0);
   $("headline").textContent = !s.agents.length ? "Let's add your first agent." : needs ? `${plural(needs, "thing needs", "things need")} your attention.` : "Everything looks fine.";
   $("summary").textContent = !s.agents.length ? "An agent watches one server or cluster and reports here. It changes nothing." :
     [`${active.filter((a) => a.state === "online").length} of ${plural(active.length, "agent")} online`, sum((a) => a.today.calls) ? `${usd(sum((a) => a.today.spent))} and ${sum((a) => a.today.input + a.today.output).toLocaleString()} tokens today` : "", idle.length ? `${idle.map((a) => a.name).join(", ")} ${idle.length === 1 ? "has" : "have"} no job yet` : "", quiet ? `${plural(quiet, "report")} that you asked to keep quiet, on the agent's page` : ""].filter(Boolean).join(" · ");
-  $("needs").replaceChildren(...approvals,
+  const near = s.usage.near.map((k) => `${LIMITS[k][0].toLowerCase()} at ${Math.floor(100 * s.usage[k] / LIMITS[k][1])}%`);
+  $("needs").replaceChildren(...(near.length ? [box("card need ask", box("row", el("span", `Today's free Cloudflare limit is close: ${near.join(", ")}.`, "grow"), link("#/settings/cloudflare", "Open")))] : []), ...approvals,
     ...silent.map((a) => box("card need", box("row", box("grow", link("#/agent/" + a.id, a.name), document.createTextNode(" stopped reporting")), el("span", "last heard " + ago(s.now - a.last_seen), "dim small")))),
     ...loud.map((x) => issueCard(x, true)));
   $("needs").style.marginTop = needs ? "20px" : 0;
@@ -402,7 +405,7 @@ $("al-agent").onchange = $("al-kind").onchange = drawAlerts;
 function drawAgent(id) {
   const a = last.agents.find((x) => x.id === id);
   if (a && isAws(a)) return drawAws(a);
-  if (!a) { $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to the overview")); for (const x of ["a-tabs", "a-update", "a-top", "a-now", "a-history", "a-tiles", "a-recent", "a-issues", "a-past", "a-forms", "a-checks", "a-ai", "a-notes", "a-facts", "a-stored", "a-secrets", "a-end"]) { $(x).replaceChildren(); $(x).dataset.key = ""; } return; }
+  if (!a) { $("a-head").replaceChildren(el("h1", "This agent is gone"), link("#/", "Back to the overview")); for (const x of ["a-tabs", "a-update", "a-top", "a-now", "a-history", "a-tiles", "a-recent", "a-issues", "a-past", "a-forms", "a-checks", "a-ai", "a-notes", "a-facts", "a-stored", "a-secrets", "a-end", "a-place"]) { $(x).replaceChildren(); $(x).dataset.key = ""; } return; }
   const st = a.status || {}, t = a.today, plan = a.assignment;
   const fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   drawAgentTop(a); watchChecks(a);
@@ -531,7 +534,7 @@ function runner(target, command, wait) {
   list.refresh = show; show(); return list;
 }
 const CAN = { system: "System monitor", websites: "Website monitor", logs: "Log watcher", docker: "Docker watcher" };
-const LOOKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", service: "Status of services", logs: "Last logs of services" };
+const LOOKS = { disk: "Disk use", processes: "Top processes", ports: "Open ports", network: "Network and neighbors", service: "Status of services", logs: "Last logs of services" };
 /** Hosts that only exist inside a network. The agent refuses those unless the machine names them. Public ones must not be on that list. */
 const isPrivate = (h) => !h.includes(".") || /\.(local|internal|lan|home|corp|intranet)$/.test(h) || /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(h);
 const words = (t) => [...new Set(t.value.split(/[\s,]+/).filter(Boolean))];
@@ -592,6 +595,7 @@ const NEEDS = {
 };
 
 // ---- An AWS account ----
+let woke = {}; // what happened when someone pressed the button
 function drawAws(a) {
   const st = a.status || {}, t = a.today, plan = a.assignment, c = a.facts?.cost, fact = (k, v) => box("", el("div", k, "dim small"), el("div", v));
   const next = a.last_seen && st.every_s ? a.last_seen + st.every_s * 1000 - last.now : null, id = a.id;
@@ -599,7 +603,7 @@ function drawAws(a) {
   drawUpdate(a);
   $("a-now").replaceChildren(box("card", box("fields", fact("Last run", a.last_seen ? ago(last.now - a.last_seen) : "not yet"), fact("Next run", next == null ? "–" : next > 0 ? `in about ${plural(Math.ceil(next / 60000), "minute")}` : "any moment"), fact("AWS account", st.account || "–"),
       fact("AI today", plan.model ? `${usd(t.spent)} of ${usd(plan.daily_budget_usd)}` : "off"), fact("Tokens today", (t.input + t.output).toLocaleString())),
-      box("row", button("Do a full run next time", () => act(`/api/agents/${id}/run`, {})), el("span", "It sleeps between runs, so changes also wait for the next one. Live alerts don't.", "dim small"))));
+      box("row", button("Wake it now", async () => { const r = await act(`/api/agents/${id}/wake`, {}); if (r) woke = { id, note: r.note }; draw(); }), el("span", woke.id === id ? woke.note : "It sleeps between runs, so changes also wait for the next one. Live alerts don't.", "dim small"))));
   const print = el("div", "", "detail"); fingerprint(a).then((x) => { print.textContent = x; });
   const ran = (job) => (a.runs?.[job] ? ago(last.now - a.runs[job]) : "not yet");
   $("a-facts").replaceChildren(el("h2", "Agent"), box("card facts", fact("Birthday", `${date(a.created_at)} (${span((last.now - a.created_at) / 1000)} old)`), fact("Approved", a.approved_at ? date(a.approved_at) : "not yet"), fact("Home region", st.region || "–"), fact("Regions checked", st.regions ?? "–"),
@@ -711,12 +715,36 @@ async function drawPast(id) {
   if (!isAws(last.agents.find((a) => a.id === id))) { drawHistory(id, past); drawChecks(id, past); }
   drawStored(id, past.stored);
   drawNotes(id, past.notes);
+  drawPlace(id, past.place);
   const alerts = last.alerts.filter((a) => a.agent_id === id).slice(0, 20);
   $("a-past").replaceChildren(el("h2", "Past issues"), past.issues.length ? box("card list", ...past.issues.map((x) => box("", box("row", box("grow", link("#/report/" + x.id, x.title)), x.outcome && el("span", x.outcome, "tag"), el("span", x.resolved_at ? "over" : "dismissed", "tag"), el("span", new Date(x.opened_at).toLocaleString(), "when")), el("p", x.detail, "detail")))) : el("p", "None.", "dim"),
     el("h2", "Recent alerts"), alerts.length ? box("card list", ...alerts.map(alertRow)) : el("p", "None.", "dim"));
   $("a-recent").replaceChildren(...(alerts.length ? [el("h2", "Recent alerts"), box("card list", ...alerts.slice(0, 5).map(alertRow))] : []));
   if (!isAws(last.agents.find((a) => a.id === id))) $("a-now").hidden = past.metrics.length > 0; else $("a-now").hidden = false;
 }
+// ---- Network: where an agent runs and what is around it, as the machine itself says ----
+function drawPlace(id, p) {
+  const a = last.agents.find((x) => x.id === id); if (!a || a.state === "pending") return $("a-place").replaceChildren();
+  const fact = (k, v) => v && box("", el("div", k, "dim small"), el("div", v)), st = a.status || {}, target = targetOf(a);
+  const tr = (cell, list) => { const r = el("tr"); r.append(...list.map((v) => { const c = el(cell); c.append(v || ""); return c; })); return r; };
+  const list = (head, rows) => { const t = el("table"); t.append(tr("th", head), ...rows.map((r) => tr("td", r))); return box("card scroll", t); };
+  const who = (x) => (x.agent ? link(`#/agent/${x.agent_id}/network`, x.agent) : x.name || (x.ip === p.gateway ? "gateway" : ""));
+  const lan = p?.addresses?.map((x) => `${x.ips.join(", ")} on ${x.on}`).join("; ");
+  const facts = isAws(a) ? [fact("Runs on", "AWS Lambda"), fact("AWS account", st.account), fact("Home region", st.region)]
+    : [fact("Runs on", [p?.kind, p?.product].filter(Boolean).join(" ")), fact("Zone", p?.zone || p?.region), fact("Instance", p?.instance), fact("Node", p?.node), fact("Network", p?.network), fact("Public address", p?.ip), fact("Own addresses", lan), fact("Gateway", p?.gateway), fact("DNS", p?.dns?.join(", "))];
+  const out = [el("h2", "Where it runs"), facts.some(Boolean) ? box("card facts", ...facts.filter(Boolean)) : "", !isAws(a) && !p?.addresses && el("p", a.old ? "Update the agent to see more. The Overview tab shows how." : "The rest comes with its next report.", "dim small")];
+  if (p?.together?.length) { const row = box("card row"); row.append(...p.together.map((x) => link(`#/agent/${x.id}/network`, x.name))); out.push(el("h2", "Agents in the same network"), row, el("p", "They have the same public address or are in the same cloud network.", "dim small")); }
+  if (p?.open) out.push(el("h2", "Neighbors"), p.neighbors.length ? list(["Address", "Who", "On", "Network card"], p.neighbors.map((n) => [n.ip, who(n), n.on, n.mac])) : el("p", "None seen.", "dim"),
+      el("p", target === "k8s" ? "The nodes of the cluster." : "Machines that it exchanged packets with lately. Nothing is scanned.", "dim small"),
+      el("h2", "Private connections"), p.peers.length ? list(["Address", "Who", "Port", "Started by"], p.peers.map((c) => [c.ip, who(c), String(c.port), c.way === "to" ? a.name : "the other side"])) : el("p", "None open.", "dim"));
+  else if (p?.addresses && target === "linux") out.push(el("h2", "Neighbors"), el("p", "This machine doesn't share its neighbors and connections yet. Only someone with sudo on it can allow that.", "dim"),
+      runner("linux", () => allowLine("linux", ["checks", "network"]), { text: "Waiting for the machine to allow it", done: () => last.agents.find((x) => x.id === id)?.status?.checks?.includes("network") && "Allowed. Open this page again to see them." }));
+  else if (p?.addresses && target === "k8s") out.push(el("h2", "Neighbors"), el("p", "To list the cluster's nodes here, add \"network\" to the checks in the ConfigMap liberod-policy, then restart the agent.", "dim"));
+  if (p?.at) out.push(el("p", `Last changed ${ago(last.now - p.at)}. The agent looks every 10 minutes.`, "dim small"));
+  for (const x of out) if (x?.className === "dim small") x.style.marginTop = "8px";
+  $("a-place").replaceChildren(...out.filter(Boolean));
+}
+
 // ---- Memory: what people know about a machine. The AI may offer a note, but only a person saves one. ----
 function noteForm(agent, text, key, done) {
   const t = input(text), tick = el("input"), l = el("label", null, "check"), pattern = input(key), more = field("Reports that start like this. * stands for anything", pattern);
@@ -792,7 +820,7 @@ function buildReportForms(id) {
   const send = button("Ask the AI", async () => { const t = text.value.trim(); if (!t) return text.focus(); send.disabled = true; text.value = ""; if (!(await ask(t))) text.value ||= t; send.disabled = false; }, "primary");
   text.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send.click(); };
   const none = el("p", null, "dim"); none.append(r.agent_live ? "The AI is off for this agent. " : "This agent is gone, so the AI can't be asked here. ", r.agent_live ? link("#/agent/" + r.agent_id, "Choose a model and a credit") : "", r.agent_live ? ", or use Copy for AI at the top." : "Copy for AI still works.");
-  const talk = box("card", ...(r.model ? [text, box("row", send, el("span", r.looks ? "It sees this page and your notes, and can look things up in AWS. It can't change anything." : "It sees this page and your notes. It can't change anything.", "dim small"))] : [none]), r.checks.length ? box("row", el("span", "Run a check:", "small dim"), ...r.checks.map((c) => button(checkName(c), () => check(c, false)))) : "");
+  const talk = box("card", ...(r.model ? [text, box("row", send, el("span", r.looks ? `Only about ${r.agent}. It sees this page and your notes, and can look things up in AWS. It can't change anything.` : `Only about ${r.agent}. It sees this page and your notes. It can't change anything.`, "dim small"))] : [none]), r.checks.length ? box("row", el("span", "Run a check:", "small dim"), ...r.checks.map((c) => button(checkName(c), () => check(c, false)))) : "");
   talk.style.marginTop = "12px"; if (r.checks.length) talk.lastChild.style.marginTop = "14px"; $("r-ask").replaceChildren(talk);
   const note = input(r.outcome_note); note.maxLength = 300; note.placeholder = "Replaced by shop-new";
   const how = (o, t) => { const b = button(t, async () => { if (await act(`/api/reports/${id}/outcome`, { outcome: o, note: note.value })) for (const x of all) x.setAttribute("aria-pressed", x === b); }); b.setAttribute("aria-pressed", r.outcome === o); return b; };
@@ -949,6 +977,28 @@ async function drawStorage() {
   $("st-note").textContent = `The hub's database takes ${bytes(s.total)}. Sizes for each agent are estimates.`;
   $("storage").replaceChildren(...(s.agents.length ? s.agents.map((a) => box("", box("row", a.gone ? el("span", a.name, "grow") : box("grow", link("#/agent/" + a.id, a.name)), a.gone && el("span", "deleted", "tag"), el("span", "about " + bytes(a.bytes), "when"),
     a.gone && button("Delete what's left", () => danger({ title: `Delete what's left of ${a.name}?`, action: "Delete data", points: ["Its old alerts, issues and AI call records are deleted.", "The activity log below stays."], run: async () => { await act(`/api/agents/${a.id}/purge`, { what: "all" }); drawStorage(); } }), "danger")))) : [el("div", "Nothing yet.", "empty")]));
+}
+/** What each number is, and the free plan's limit for a day. */
+const LIMITS = { worker: ["Requests to the hub", 1e5, "Page views, Slack and Telegram messages, AI calls, and agents that connect."], objects: ["Requests inside the hub", 1e5, "The same requests on their way to the hub's database, its own alarms, and messages from connected agents. 20 messages count as one."],
+  written: ["Rows written", 1e5, "Each report of an agent writes at least one."], read: ["Rows read", 5e6, "An open page reads everything it shows every 10 seconds. A page in a hidden tab doesn't."] };
+async function drawCloudflare() {
+  let u; try { u = await call("/api/usage"); } catch { return; }
+  const start = u.now - u.now % 86400e3, gone = (u.now - start) / 86400e3, left = plural(Math.max(1, Math.round(24 * (1 - gone))), "hour"), n = (v) => Math.round(v).toLocaleString(), nice = (t) => new Date(t).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+  const cards = Object.entries(LIMITS).map(([k, [name, , about]]) => {
+    const max = u.limits[k], used = u.today[k], pace = used / gone, high = Math.max(1, ...u.days.map((d) => d[k])), rest = `highest ${n(high)}`, tip = el("span", rest, "tip dim");
+    const track = el("i"), bar = el("b"); bar.style.width = Math.min(100, 100 * used / max) + "%"; if (used >= 0.8 * max) bar.className = "hot"; track.append(bar);
+    const bars = box("bars", ...Array.from({ length: 30 }, (_, i) => { const at = start - (29 - i) * 86400e3, d = u.days.find((x) => x.at === at), s = el("span"), b = el("i"); b.style.height = 100 * (d?.[k] ?? 0) / high + "%"; s.append(b); s.onpointerenter = () => { tip.textContent = `${n(d?.[k] ?? 0)} on ${nice(at)}`; }; return s; }));
+    bars.style.height = "56px"; bars.onpointerleave = () => { tip.textContent = rest; }; bars.setAttribute("role", "img"); bars.setAttribute("aria-label", `${name} per day, ${rest}`);
+    const part = 100 * used / max, meter = box("meter", track); meter.style.gridTemplateColumns = "1fr";
+    return box("card plot", box("top", el("strong", name), el("span", `${part && part < 1 ? "under 1" : Math.round(part)}%`, used >= 0.8 * max ? "offline" : "")), el("p", `${n(used)} of ${n(max)} today`), meter,
+      el("p", gone < 0.05 ? "Too early in the day for a forecast." : pace > max ? `At this pace it reaches the limit before midnight UTC.` : `At this pace, ${n(pace)} by midnight UTC.`, "small " + (gone >= 0.05 && pace > max ? "offline" : "dim")), bars, box("ends dim small", el("span", nice(start - 29 * 86400e3)), tip, el("span", "today")), el("p", about, "small dim"));
+  });
+  for (const c of cards) { c.children[2].style.margin = "0 0 8px"; c.lastChild.style.marginTop = "8px"; }
+  const plots = box("plots", ...cards); plots.style.gridTemplateColumns = "repeat(auto-fit, minmax(min(380px, 100%), 1fr))";
+  const t = u.today, more = box("card", el("p", `Inside the hub today: ${n(t.calls)} calls, ${plural(t.messages, "message")} from agents, ${plural(t.alarms, "alarm")}. The database takes ${bytes(u.stored)} of ${bytes(u.limits.stored)}.`),
+    el("p", "This is the hub's own count, so it can be a little lower or higher than Cloudflare's. The limits are for your whole Cloudflare account: other Workers there use them too, and only Cloudflare's dashboard shows them together. If a limit is reached, Cloudflare can stop the hub until midnight UTC.", "dim small"), box("row", out("https://dash.cloudflare.com/?to=/:account/workers-and-pages", "Open Cloudflare's dashboard")));
+  more.style.marginTop = "14px";
+  $("cf").replaceChildren(el("p", `What this hub used of Cloudflare's free plan. It starts over in ${left}, at midnight UTC.`, "dim"), plots, more);
 }
 let editing = null;
 function drawSettings() {

@@ -1029,6 +1029,122 @@ test("Telegram: the same conversations, by replies and commands", async () => {
   }
 });
 
+test("calls: who is there, one agent at a time, and nobody else hears it", async () => {
+  const got = [], base = "http://localhost:8820", token = ["xoxb", "made-up-for-this-test-only"].join("-"), secret = "0123456789abcdef".repeat(2), bot = "123456:" + "B".repeat(35);
+  const side = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    const method = req.url.split("/").pop(), m = { method, ...JSON.parse(body) }; got.push(m);
+    m.ts = `1700000000.${String(got.length).padStart(6, "0")}`; m.id = 1000 + got.length;
+    res.setHeader("Content-Type", "application/json").end(JSON.stringify({ ok: true, user_id: "UBOT00001", ts: m.ts, result: method === "getMe" ? { username: "my_libero_bot" } : { message_id: m.id } }));
+  });
+  await new Promise((r) => side.listen(8821, "127.0.0.1", r));
+  hub(8820, { ...VARS, TEST_NOTIFY_URL: "http://127.0.0.1:8821" });
+  await until(base, () => fetch(base).then(() => true), 90_000);
+  const api = async (path, body) => { const r = body ? await post(base, path, body) : await fetch(base + path); return { status: r.status, ...(await r.json()) }; };
+  let n = 0;
+  /** Someone writes in Slack. Returns the thread. */
+  const slack = async (text, thread) => {
+    const ts = `1800000000.${String(++n).padStart(6, "0")}`, time = String(Math.floor(Date.now() / 1000));
+    const raw = JSON.stringify({ type: "event_callback", event: { type: "message", channel: "C0ALERTS001", user: "U0OWNER0001", ts, text, ...(thread && { thread_ts: thread }) } });
+    assert.equal((await fetch(base + "/agent/slack", { method: "POST", body: raw, headers: { "X-Slack-Request-Timestamp": time, "X-Slack-Signature": "v0=" + createHmac("sha256", secret).update(`v0:${time}:${raw}`).digest("hex") } })).status, 200);
+    return thread ?? ts;
+  };
+  const inThread = (thread) => got.filter((m) => m.method === "chat.postMessage" && m.thread_ts === thread).map((m) => m.text);
+  const said = (thread, text) => until(text, () => inThread(thread).find((t) => t.includes(text)));
+  const hook = createHash("sha256").update(`libero-telegram-v1\n${bot}`).digest("hex");
+  const telegram = async (text, over = {}) => {
+    const id = ++n;
+    assert.equal((await post(base, "/agent/telegram", { update_id: id, message: { message_id: id, from: { id: 111 }, chat: { id: 111, type: "private" }, text, ...over } }, { "X-Telegram-Bot-Api-Secret-Token": hook })).status, 200);
+    return until(`an answer to ${text}`, () => got.find((m) => m.method === "sendMessage" && m.reply_parameters?.message_id === id));
+  };
+  const agents = {};
+  const join_ = async (name, more) => {
+    const key = keypair(), { code } = await api("/api/enrollments", { name }), id = (await (await post(base, "/agent/enroll", enrollBody(key, code, base))).json()).agent_id;
+    await api(`/api/agents/${id}/approve`, { fingerprint: printOf(key.pub, key.box) });
+    await api(`/api/agents/${id}/assignment`, PLAN);
+    const a = (agents[name] = { id, msgs: [] });
+    if (!more) return;
+    a.ws = new WebSocket(base.replace("http", "ws") + "/agent/connect", { headers: { "X-Libero-Agent": id } }); a.send = (m) => a.ws.send(JSON.stringify({ v: 1, ...m }));
+    a.ws.onmessage = (e) => { const m = JSON.parse(e.data); a.msgs.push(m); if (m.type === "challenge") a.send({ type: "auth", signature: key.sign(authText(id, m.nonce, base)) }); };
+    await until("login", () => a.msgs.some((m) => m.type === "ready"));
+    a.send({ type: "status", hostname: `${name}-host`, uptime_s: 90_000, checks: ["disk"], ...more });
+  };
+  try {
+    const card = (n) => `02:00:00:00:00:0${n}`, place = (n, more) => ({ kind: "Amazon EC2", product: "t3.small", zone: "eu-west-1a", network: "vpc-1", addresses: [{ on: "eth0", mac: card(n), ips: [`10.0.0.${n}/24`] }], gateway: "10.0.0.1", dns: ["10.0.0.2"], ...more });
+    await join_("web-1", { place: place(5, { open: true, neighbors: [{ ip: "10.0.0.6", mac: card(6), on: "eth0" }, { ip: "10.0.0.77", mac: card(7), on: "eth0" }, { ip: "<script>", mac: "x" }], peers: [{ ip: "10.0.0.6", port: 5432, way: "to" }, { ip: "10.0.0.9", port: 99999, way: "to" }] }) });
+    await join_("db-1", { place: place(6) });
+    await join_("gone-1");
+    await api("/api/channels", { type: "slackapp", token, secret, channel: "C0ALERTS001", users: "U0OWNER0001", kinds: [] });
+    assert.equal((await api("/api/channels", { type: "telegram", token: bot, chat: "111", users: "111", kinds: [] })).status, 201);
+    await until("both", async () => (await api("/api/state")).agents.filter((a) => a.state === "online" && a.status).length === 2);
+
+    // The list, and a call from it. The thread is that agent's from then on.
+    const list = await slack("<@UBOT00001> who"), text = await said(list, "2 of 3 available");
+    assert.match(text, /🟢 `@db-1` Online, up about 25 hours\.\n🟢 `@web-1` .*\n⚫ `@gone-1` Offline, never heard\./);
+    const before = asked.length;
+    await slack("@web-1 how are you?", list);
+    assert.match(await said(list, "Free up space"), /^`web-1`: /);
+    assert.equal(asked.length, before + 1);
+    const prompt = asked.at(-1).messages[0].content;
+    assert.ok(prompt.includes("web-1-host") && !prompt.includes("db-1-host") && !prompt.includes("@web-1"));
+    assert.match(prompt, /Runs on: Amazon EC2 t3\.small, eu-west-1a\n[\s\S]*Agents in the same network: db-1\n- Neighbors it has seen: 10\.0\.0\.6 agent db-1; 10\.0\.0\.77\n- Private connections: to 10\.0\.0\.6 \(agent db-1\) port 5432/);
+    await slack("check disk", list);
+    const run = await until("the check", () => agents["web-1"].msgs.find((m) => m.type === "check"));
+    agents["web-1"].send({ type: "check_result", id: run.id, ok: true, output: "95%" });
+    assert.match(await said(list, "95%"), /^`web-1`: /);
+    assert.ok(!agents["db-1"].msgs.some((m) => m.type === "check"), "only the one that was called");
+
+    // Another name in that thread, or a name that nobody has, reaches nobody.
+    const calls = asked.length;
+    await slack("@db-1 drop it", list); await said(list, "conversation with web-1 only, so nobody got that");
+    await slack("@web what now", list); await said(list, "There is no agent called web. You can call: db-1, gone-1, web-1");
+    const lost = await slack("<@UBOT00001> how is it?"); await said(lost, "Nobody got it yet");
+    const typo = await slack("<@UBOT00001> @db-2 hi"); await said(typo, "no agent called db-2");
+    assert.equal(asked.length, calls);
+    // The answer to that can name one.
+    await slack("@DB-1: how is it?", lost); assert.match(await said(lost, "Free up space"), /^`db-1`: /);
+    await slack("and now?", lost); await until("the next", () => inThread(lost).filter((t) => t.startsWith("`db-1`: Free")).length === 2);
+
+    // One that is away: the answer says so. It can't be woken, and one that is connected is awake.
+    const away = await slack("<@UBOT00001> @gone-1 still there?"); assert.match(await said(away, "Free up space"), /^`gone-1` \(offline, never heard\): /);
+    await slack("wake", away); await said(away, "can't be woken from here");
+    await slack("wake up", list); await said(list, "It is awake and connected");
+    await slack("where", list); await said(list, "Neighbors it has seen: 10.0.0.6 agent db-1");
+    const where = await slack("<@UBOT00001> @db-1 where"); assert.match(await said(where, "Runs on"), /doesn't share its neighbors/);
+    const empty = await slack("<@UBOT00001> @db-1"); await said(empty, "Only db-1 gets what you write here");
+
+    // Telegram, in a private chat: what is written goes on with the last one, until another is called.
+    assert.match((await telegram("/who")).text, /<code>@web-1<\/code> Online/);
+    assert.match((await telegram("@web-1 how are you?")).text, /^<code>web-1<\/code>: Free/);
+    assert.match((await telegram("and the disk?")).text, /^<code>web-1<\/code>: /);
+    assert.match((await telegram("@db-1 and you?")).text, /^<code>db-1<\/code>: Free/);
+    assert.ok(!asked.at(-1).messages[0].content.includes("and the disk?"), "it doesn't hear what the other was told");
+    assert.match((await telegram("and then?")).text, /^<code>db-1<\/code>: /);
+    const many = asked.length;
+    assert.match((await telegram("/where @web-1")).text, /^<code>web-1<\/code>: \nRuns on: Amazon EC2/);
+    assert.match((await telegram("@nobody hello")).text, /no agent called nobody/);
+    assert.equal(asked.length, many);
+
+    // The page about the network.
+    const { place: p } = await api(`/api/agents/${agents["web-1"].id}`);
+    assert.deepEqual([p.neighbors.map((x) => [x.ip, x.agent]), p.peers.map((x) => [x.ip, x.agent]), p.together.map((x) => x.name)], [[["10.0.0.6", "db-1"], ["10.0.0.77", null]], [["10.0.0.6", "db-1"]], ["db-1"]]);
+    agents["web-1"].send({ type: "status", hostname: "web-1-host" }); await sleep(300);
+    assert.equal((await api(`/api/agents/${agents["web-1"].id}`)).place.zone, "eu-west-1a", "a report without it changes nothing");
+
+    // What all this took of Cloudflare's limits.
+    await sleep(1200);
+    const use = await api("/api/usage");
+    assert.ok(use.today.worker > 40 && use.today.calls >= use.today.worker && use.today.written > 100 && use.today.read > use.today.written, JSON.stringify(use.today));
+    assert.ok(use.today.messages >= 6 && use.today.objects < use.today.calls + use.today.alarms + use.today.messages);
+    assert.deepEqual([use.limits.worker, use.today.near, use.days.length], [100_000, [], 1]);
+    for (let i = 0; i < 25; i++) await fetch(base + "/agent/nothing");
+    await until("strangers", async () => (await api("/api/usage")).today.worker >= use.today.worker + 25, 5000);
+    for (const a of Object.values(agents)) a.ws?.close();
+  } finally {
+    side.close(); side.closeAllConnections();
+  }
+});
+
 test("a code for several machines, and jobs that start with the approval", async () => {
   const api = async (path, body) => { const r = await post(DEV, path, body); return { status: r.status, ...(await r.json()) }; };
   const state = async () => (await fetch(DEV + "/api/state")).json(), join = async (code) => { const k = keypair(), r = await post(DEV, "/agent/enroll", enrollBody(k, code, DEV)); return { k, status: r.status, ...(await r.json()) }; };

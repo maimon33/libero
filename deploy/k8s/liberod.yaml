@@ -72,6 +72,7 @@ spec:
           env:
             - { name: LIBERO_HUB, value: "__HUB__" }
             - { name: LIBERO_K8S_SECRET, value: liberod-identity }
+            - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
           volumeMounts:
             - { name: state, mountPath: /state }
             - { name: policy, mountPath: /etc/libero, readOnly: true }

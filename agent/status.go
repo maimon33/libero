@@ -25,6 +25,7 @@ type status struct {
 	MemTotal      *uint64  `json:"mem_total,omitempty"`
 	DiskUsed      *uint64  `json:"disk_used,omitempty"`
 	DiskTotal     *uint64  `json:"disk_total,omitempty"`
+	Place         any      `json:"place,omitempty"` // where it runs, only when that changed
 	footprint
 }
 

@@ -49,6 +49,7 @@ func run(ctx context.Context, dir, policyPath string) error {
 	m := newManager(id, limits, dir)
 	m.restore(ctx)
 	go m.saver(ctx)
+	go m.placer(ctx)
 	defer m.issues.save()
 	log.Printf("liberod %s: %s reporting to %s", version, id.Name, id.Hub)
 	backoff, told := time.Second, false
@@ -157,7 +158,15 @@ func session(ctx context.Context, m *manager) error {
 		sent = rev
 		return send(ctx, conn, map[string]any{"v": 1, "type": "issues", "issues": fit(list)})
 	}
-	if err := send(ctx, conn, m.status()); err != nil {
+	var told []byte
+	sendStatus := func() error {
+		s := m.status()
+		if p := m.placeIfNew(told); p != nil {
+			told, s.Place = p, json.RawMessage(p)
+		}
+		return send(ctx, conn, s)
+	}
+	if err := sendStatus(); err != nil {
 		return closed(err)
 	}
 	if err := sendIssues(); err != nil {
@@ -176,7 +185,7 @@ func session(ctx context.Context, m *manager) error {
 			return closed(err)
 		case data := <-configs:
 			m.apply(outer, data)
-			if err := send(ctx, conn, m.status()); err != nil {
+			if err := sendStatus(); err != nil {
 				return closed(err)
 			}
 		case <-issues.C:
@@ -184,7 +193,7 @@ func session(ctx context.Context, m *manager) error {
 				return closed(err)
 			}
 		case <-status.C:
-			if err := send(ctx, conn, m.status()); err != nil {
+			if err := sendStatus(); err != nil {
 				return closed(err)
 			}
 		case <-ping.C:
