@@ -88,7 +88,7 @@ export async function lookupCall(request: Request, env: Env, hub: DurableObjectS
   const r = await hub.lookedUp(signed.call, signed.text);
   if (!r.ok) return reply({ error: r.error }, r.status);
   for (const q of r.next) await converse(env, hub as unknown as ThreadHub, q, true);
-  return reply({ v: 1, lookups: await hub.wanted(signed.call.agentId) }, 200);
+  return reply({ v: 1, ...(await hub.wanted(signed.call.agentId)) }, 200);
 }
 
 export type Block = { type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown> };

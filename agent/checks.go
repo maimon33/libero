@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 	"unicode"
 )
@@ -63,6 +65,16 @@ func cleanOutput(text string) string {
 		return r
 	}, strings.ToValidUTF8(text, "?"))
 	return clip(redact(strings.TrimSpace(text)), checkOutput)
+}
+
+func table(rows [][]string) string {
+	var out strings.Builder
+	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
+	for _, row := range rows {
+		fmt.Fprintln(w, strings.Join(row, "\t"))
+	}
+	w.Flush()
+	return out.String()
 }
 
 // answerChecks runs one check at a time until the connection ends.

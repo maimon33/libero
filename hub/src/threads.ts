@@ -12,6 +12,8 @@ export type Case = {
   agent: string; machine: string; title: string; detail: string; count: number; explanation: string;
   opened_at: number; last_at: number; resolved_at: number | null; outcome: string | null; outcome_note: string;
   evidence: Evidence | null; snapshot: Snapshot | null; before: Before[]; earlier: Earlier[]; earlier_count: number; notes: string[];
+  /** Where the machine is and what is around it. */
+  place: string[];
 };
 
 /** Keeps what an agent sent as evidence, within limits. Returns JSON, or "" if there is nothing. */
@@ -41,6 +43,7 @@ export function caseText(c: Case): string {
   const then = s && [["memory", pct(s.mem)], ["disk", pct(s.disk)], ["load per CPU", s.load], ["up for", s.uptime_s === null ? null : `${Math.round(s.uptime_s / 360) / 10} hours`], ["agent", s.version]]
     .filter(([, v]) => v !== null).map(([k, v]) => `${k} ${v}`).join(", ");
   if (then) out.push("", `The machine at that time: ${then}`);
+  if (c.place.length) out.push("", "Where it runs, as it says itself:", ...c.place.map((l) => `- ${l}`));
   if (c.before.length) out.push("", "In the 24 hours before, newest first:", ...c.before.map((b) => `- ${time(b.at)}: ${b.title} (${b.kind})`));
   if (c.earlier_count) {
     out.push("", `The same was reported ${c.earlier_count} ${c.earlier_count === 1 ? "time" : "times"} before:`,

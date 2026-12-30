@@ -17,7 +17,7 @@ import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 const HUB = "http://localhost:8796", tmp = mkdtempSync(join(tmpdir(), "libero-aws-")), procs = [];
 Object.assign(process.env, {
   AWS_ENDPOINT_URL: "http://127.0.0.1:8797", AWS_ENDPOINT_URL_S3_CONTROL: "http://localhost:8798", AWS_ENDPOINT_URL_COST_EXPLORER: "http://127.0.0.1:8798", AWS_REGION: "eu-west-1", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test",
-  PARAMETER: "/libero/agent-key", VERSION: "v0.3.0", EVERY_MINUTES: "10", JOBS: "aws-security,aws-costs,aws-resources,aws-live,aws-ask", WAKE_PARAMETER: "/libero/wake-key",
+  PARAMETER: "/libero/agent-key", VERSION: "v0.6.0", EVERY_MINUTES: "10", JOBS: "aws-security,aws-costs,aws-resources,aws-live,aws-ask", WAKE_PARAMETER: "/libero/wake-key",
 });
 // S3 Control puts the account number in front of the host.
 const lookup = dns.lookup;
@@ -129,13 +129,13 @@ test("security and resources: found, over when fixed, and not over when nobody c
   await net.send(new ec2.RevokeSecurityGroupIngressCommand(open));
   await wake();
   assert.ok((await issues()).includes("web opens SSH (22) to everyone"));
-  assert.equal((await api(`/api/agents/${seen.id}/run`, {})).status, 200);
+  assert.equal((await api(`/api/agents/${seen.id}/wake`, {})).status, 200);
   await wake();
   assert.ok(!(await issues()).includes("web opens SSH (22) to everyone"));
 
   // AWS doesn't answer: the job says so, and no issue is called over.
   const before = await issues(), url = process.env.AWS_ENDPOINT_URL;
-  await api(`/api/agents/${seen.id}/run`, {});
+  await api(`/api/agents/${seen.id}/wake`, {});
   process.env.AWS_ENDPOINT_URL_EC2 = process.env.AWS_ENDPOINT_URL_IAM = "http://127.0.0.1:1";
   process.env.AWS_MAX_ATTEMPTS = "1";
   try { await wake(); } finally { delete process.env.AWS_ENDPOINT_URL_EC2; delete process.env.AWS_ENDPOINT_URL_IAM; delete process.env.AWS_MAX_ATTEMPTS; }
@@ -223,6 +223,17 @@ test("questions: the hub wakes it, it looks up only what is known, and the limit
   assert.equal(paid.length, 1);
   await handler({ libero: "wake" }, context);
   assert.equal(calls.length, 3, "waking it for nothing does nothing");
+
+  // Someone wants it awake now: it runs its jobs at once, and only that time.
+  const last = async () => (await agent()).last_seen, slept = await last(), rang = woken.length;
+  assert.match((await api(`/api/agents/${(await agent()).id}/wake`, {})).note, /runs all its jobs now/);
+  assert.equal(woken.length, rang + 1);
+  assert.match((await api(`/api/agents/${(await agent()).id}/wake`, {})).note, /a moment ago/);
+  await handler({ libero: "wake" }, context);
+  const ran = await last();
+  assert.ok(ran > slept, "it reported");
+  await handler({ libero: "wake" }, context);
+  assert.equal(await last(), ran, "once");
 
   // The same cost lookup isn't bought twice, and the day has a limit. Wrong values and unknown names are answers too.
   const at = (day) => ({ ...cost, end: `2026-12-${day}` });

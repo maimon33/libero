@@ -17,11 +17,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 )
 
-var checkNames = []string{"disk", "processes", "ports", "service", "logs"}
+var checkNames = []string{"disk", "processes", "ports", "network", "service", "logs"}
 
 // doCheck only reads. The two programs it may start have fixed arguments and run without a shell.
 func doCheck(ctx context.Context, kind, unit string) (string, error) {
@@ -32,6 +31,8 @@ func doCheck(ctx context.Context, kind, unit string) (string, error) {
 		return processCheck(ctx)
 	case "ports":
 		return portCheck()
+	case "network":
+		return findPlace(ctx, policy{Checks: []string{"network"}}).String(), nil
 	case "service":
 		return output(ctx, "systemctl", "show", "--no-pager",
 			"--property=Id,Description,ActiveState,SubState,Result,ActiveEnterTimestamp,NRestarts,MainPID,MemoryCurrent", "--", unit)
@@ -50,16 +51,6 @@ func output(ctx context.Context, name string, args ...string) (string, error) {
 		return "Nothing to show. For logs, the agent may need the systemd-journal group.", nil
 	}
 	return out.String(), err
-}
-
-func table(rows [][]string) string {
-	var out strings.Builder
-	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
-	for _, row := range rows {
-		fmt.Fprintln(w, strings.Join(row, "\t"))
-	}
-	w.Flush()
-	return out.String()
 }
 
 func gigabytes(n uint64) string { return fmt.Sprintf("%.1f GB", float64(n)/(1<<30)) }

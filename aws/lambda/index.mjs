@@ -17,7 +17,10 @@ export async function handler(event, context) {
   if (event.RequestType) return stack(event, context);
   try {
     const account = context.invokedFunctionArn.split(":")[4];
-    if (event.libero === "wake") await answer(context);
+    if (event.libero === "wake") {
+      // The hub also says whether someone asked for a full run.
+      if (await answer(context)) await wakeUp(account, context);
+    }
     else await (event.libero === "schedule" ? wakeUp(account, context) : live(event, account));
   } catch (e) {
     // Nothing to do until someone acts on the page, so AWS should not try again.
@@ -70,18 +73,20 @@ async function wakeUp(account, context) {
   await explain(next.explain, context);
 }
 
-/** Looks up what the AI wants to know, and stays until it has its answer. */
+/** Looks up what the AI wants to know, and stays until it has its answer. Returns whether to run all jobs as well. */
 async function answer(context) {
-  if (!ALLOWED.includes("aws-ask")) return;
-  let results = [], paid = 0;
+  if (!ALLOWED.includes("aws-ask")) return false;
+  let results = [], paid = 0, all = false;
   do {
-    const wanted = await lookups(results);
+    const { lookups: wanted, run } = await lookups(results);
+    all ||= run;
     results = await Promise.all(wanted.map((l) => {
       // The hub counts too. This holds even if someone took it over.
       if (PAID.includes(l.name) && ++paid > 10) return { id: l.id, ok: false, output: "Not possible: too many paid lookups in one run." };
       return lookUp(l);
     }));
   } while (results.length && context.getRemainingTimeInMillis() > 110_000);
+  return all;
 }
 
 async function live(event, account) {

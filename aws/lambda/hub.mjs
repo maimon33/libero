@@ -99,8 +99,8 @@ async function signed(id, path, purpose, value, timeout) {
 
 /** What the AI wants to know, in exchange for what was found. The hub answers when the model has thought about it. */
 export async function lookups(results) {
-  const { lookups } = await signed(await identity(), "/agent/lookups", "libero-lookups-v1", { v: 1, results }, 100_000);
-  return lookups.map((l) => ({ ...l, input: JSON.parse(l.input) }));
+  const { lookups, run } = await signed(await identity(), "/agent/lookups", "libero-lookups-v1", { v: 1, results }, 100_000);
+  return { lookups: lookups.map((l) => ({ ...l, input: JSON.parse(l.input) })), run: run === true };
 }
 
 const WAKE = process.env.WAKE_PARAMETER;

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Lets the Libero agent on this Linux machine do a job, and gives it only the rights that the job needs.
 #   curl -fsSL https://raw.githubusercontent.com/maimon33/libero/main/allow.sh | sudo sh -s -- JOB [OPTIONS]
-# Examples: logs --unit nginx    logs --file '/var/log/nginx/*.log'    docker    checks disk processes ports
+# Examples: logs --unit nginx    logs --file '/var/log/nginx/*.log'    docker    checks disk processes ports network
 # The page shows the line for each job. It adds to /etc/libero/policy.json and never removes anything.
 set -eu
 

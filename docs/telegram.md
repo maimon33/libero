@@ -57,11 +57,19 @@ If you added Telegram to the hub before it could hear answers, remove it and add
 
 Each also works without the slash, as in [Slack](slack.md).
 
+**See who is there** with `/who`. It lists every agent, and whether it is online, asleep or silent.
+
+**Call one agent** by its name: `/ask @web-1 how are you?`, or answer the list with `@web-1 how are you?` From then on, that
+conversation goes only to that agent, and each answer starts with its name. If a name is wrong, nobody gets the message
+and the bot says so. `/wake` wakes an AWS agent, and `/where` says where an agent runs. Both work in an answer, or with a
+name, such as `/where @web-1`. A bot that you connected before these existed shows them in its menu once you add it again, but they work
+without that.
+
 **Ask something new** with `/ask how is web-1 doing?` With more than one agent, name the one you mean. For an AWS
 account, the AI can look up costs and more, once you [allow it](aws.md#questions).
 
 **In a private chat** you can just write. What you write goes on with what you last asked about, for 15 minutes. After
-that, or with `/ask`, it is a new question. To talk about an alert, reply to it.
+that, with `/ask`, or when you call another agent, it is a new question. To talk about an alert, reply to it.
 
 The bot's reactions tell you where things stand:
 

@@ -95,13 +95,25 @@ function plainText(text: string, bot: string): string {
 export const heardInSlack = (e: SlackEvent, bot: string): Heard =>
   ({ id: e.ts, user: e.user, text: plainText(e.text, bot), root: e.thread_ts ?? e.ts, toMe: !!bot && e.text.includes(`<@${bot}>`), direct: false, fresh: false });
 
+/** Calls one agent: "@web-1 how are you?" The bot's own name is already gone here. Slack turns a name like web.example.com into a link. */
+export function readTag(text: string): { tag: string; text: string } {
+  const m = text.match(/^@(?:https?:\/\/)?([A-Za-z0-9][A-Za-z0-9._-]{0,62})(?:[:,]?\s+([\s\S]*)|[:,]?)$/);
+  // The name may also come last, as in "wake @web-1".
+  const last = text.match(/^(wake(?: up)?|where|neighbors) @([A-Za-z0-9][A-Za-z0-9._-]{0,62})$/i);
+  if (last) return { tag: last[2]!, text: last[1]! };
+  return m ? { tag: m[1]!, text: (m[2] ?? "").trim() } : { tag: "", text };
+}
+
 export type Command =
-  | { do: "help" } | { do: "mute"; minutes: number } | { do: "check"; what: string }
+  | { do: "help" } | { do: "who" } | { do: "wake" } | { do: "where" } | { do: "mute"; minutes: number } | { do: "check"; what: string }
   | { do: "outcome"; outcome: string; note: string } | { do: "note"; text: string } | { do: "ask"; text: string };
 
 /** Only these exact forms are commands. Everything else is a question for the AI. */
 export function readCommand(text: string): Command {
   if (/^(help|\?)$/i.test(text)) return { do: "help" };
+  if (/^(who|who'?s online|who is online|online|agents)\??$/i.test(text)) return { do: "who" };
+  if (/^wake(?: up)?$/i.test(text)) return { do: "wake" };
+  if (/^(where|neighbors)$/i.test(text)) return { do: "where" };
   if (/^unmute$/i.test(text)) return { do: "mute", minutes: 0 };
   const mute = text.match(/^mute(?: (?:for )?(\d{1,4}) ?(m|min|mins|minutes?|h|hours?|d|days?))?$/i);
   if (mute) {

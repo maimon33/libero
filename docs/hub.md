@@ -214,7 +214,7 @@ that with `X-Libero-Signature`. Refuse old times.
 ```json
 {
   "jobs": ["system", "websites", "logs", "docker"],
-  "checks": ["disk", "processes", "ports", "service", "logs"],
+  "checks": ["disk", "processes", "ports", "network", "service", "logs"],
   "log_files": ["/var/log/nginx/*.log"],
   "log_units": ["nginx"],
   "private_sites": ["intranet.example.com"],
@@ -271,12 +271,43 @@ is on, to the model. Passwords, tokens and keys are taken out on the machine fir
 
 ### Checks
 
-You can ask a connected agent for a check on its page: disk use, top processes, open ports, and for each service in
+You can ask a connected agent for a check on its page: disk use, top processes, open ports, network, and for each service in
 `log_units` its status and last 100 log lines. All are off until you list them under `checks`.
 
 They are not commands. The hub can only send a name from the list that the machine offers, and the agent compares it
 with its own policy again. There is no free text, shell or root. The process list shows names without arguments,
 because those often hold passwords. The last 10 answers of each agent are kept in the hub, together with who asked.
+
+## Where an agent runs
+
+Each agent's **Network** tab shows where it runs and what is around it. The AI gets the same, and `where` shows it in Slack
+or Telegram. It needs an agent from `v0.6.0` on.
+
+| What | When | From |
+|---|---|---|
+| Cloud, zone, type of instance, its ID and network (AWS, Google Cloud, Azure), or the kind of machine or container | always | the firmware's name, then the cloud's metadata service. It asks for these values only, never for credentials |
+| Own addresses, gateway and DNS servers | always | the system |
+| Public address | always | the hub sees it when the agent connects |
+| Agents in the same network | always | the hub compares public addresses and cloud networks |
+| Neighbors, and open connections with private addresses | once the machine allows the check `network` | the system's own lists. Nothing is scanned |
+
+To allow the last one: `… allow.sh | sudo sh -s -- checks network`. If a neighbor is one of your agents, its name is shown.
+The hub goes by the network card, or by the address if both are in the same network, because the same private address
+exists in many places. Public addresses that connect to a machine are never reported.
+
+In Kubernetes, the agent names its node. With `network` among the checks in the ConfigMap `liberod-policy`, its neighbors are
+the cluster's nodes. Windows shows only its addresses for now. The agent looks every 10
+minutes, and sends it only when something changed.
+
+## What the hub uses of Cloudflare
+
+**Settings**, **Cloudflare use** counts requests and database rows against the free plan's limits for a day, with a forecast
+and the last 30 days. The overview warns from 80% on.
+
+It is the hub's own count. The limits are for your whole Cloudflare account, so other Workers there use them too. Only
+Cloudflare's dashboard shows the exact total. Messages from connected agents count as one request for 20, which is how
+Cloudflare bills them. Its pages don't say whether the free limit counts them the same way, so their real number is on that
+page as well.
 
 ## Reports, threads and memory
 
@@ -330,7 +361,7 @@ JSON over one WebSocket, at `/agent/connect` on the agents' address, with the he
 | Agent | `{"v":1,"type":"auth","signature":"…"}` |
 | Hub | `{"v":1,"type":"ready"}` |
 | Hub | `{"v":1,"type":"config","version":3,"jobs":[{"job":"logs","options":{…}}],"model":"…","secrets":[…]}` on connecting and on each change |
-| Agent | `{"v":1,"type":"status","job":"logs, system","checks":["disk"],"config_version":3,"load1":0.4,…}` every 60 seconds |
+| Agent | `{"v":1,"type":"status","job":"logs, system","checks":["disk"],"config_version":3,"load1":0.4,…}` every 60 seconds, with `"place":{…}` when where it runs changed |
 | Agent | `{"v":1,"type":"issues","issues":[…]}`, all open issues, when they change |
 | Hub | `{"v":1,"type":"check","id":7,"check":"disk"}` when you ask for one |
 | Agent | `{"v":1,"type":"check_result","id":7,"ok":true,"output":"…"}` |
@@ -339,7 +370,7 @@ A config also repeats the first job as `job` and `options`, for agents older tha
 
 The AWS agent has no WebSocket. It signs `POST /agent/report`, and `POST /agent/lookups` with
 `{"v":1,"results":[{"id":"…","ok":true,"output":"…"}]}`. The hub answers that with what the AI wants to see next:
-`{"v":1,"lookups":[{"id":"…","name":"costs","input":"…"}]}`, or an empty list when it is done.
+`{"v":1,"lookups":[{"id":"…","name":"costs","input":"…"}],"run":false}`, with an empty list when it is done. `run` means that someone wants all jobs to run now.
 
 Model calls are `POST /agent/model` with `{"system":"…","prompt":"…"}` and the `X-Libero-*` signature headers.
 Before the WebSocket opens, `423` means waiting for approval and `410` means revoked.
